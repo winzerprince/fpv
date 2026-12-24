@@ -46,6 +46,8 @@ flowchart LR
 ```
 
 - Audio and video never wait on each other (decision 0005).
+- The window outlives files, and the previous and next files in the list are
+  opened ahead of time (`how-it-works/folder.md`).
 - The real-time callback never locks or allocates.
 - The main thread never blocks for more than 5 ms, so keys feel instant.
 - Details: `how-it-works/audio.md` (sound, clock, seeking),
@@ -81,7 +83,6 @@ with it) starves and you hear a gap. The design rule for fpv follows from that:
 | 10-bit / HDR pictures | clear error today |
 | refresh-aligned presentation | pacing uses timers; compositor feedback would be tighter |
 | hardware decoding (VAAPI) | only useful for H.264/HEVC on the target GPU (decision 0004) |
-| instant folder flipping | next/previous works but reopens the window; neighbours are not pre-opened |
 | `fpv-trace` | per-frame timestamps at every stage |
 
 ## How we find bottlenecks

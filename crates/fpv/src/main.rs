@@ -5,12 +5,14 @@ use fpv_decode::VideoReader;
 use play::Outcome;
 use std::io::Write;
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 const USAGE: &str = "\
 fpv: a fast video player
 
-  fpv FILE...  [--start SECONDS] [--volume 0-100] [--no-audio]
+  fpv FILE...    [--start SECONDS] [--volume 0-100] [--no-audio]
+  fpv FOLDER     play every video in the folder, in name order
 
 Keys
   space        pause / play
@@ -21,8 +23,11 @@ Keys
   f            fullscreen              q  quit (Esc too)
 
 Open one file and n / p walk through the other videos in its folder.
+Neighbouring files are opened in the background so switching is instant
+(--no-preload turns that off and saves memory).
 
 Developer options
+  --stats                print FPVBENCH measurement lines (used by fpv-bench)
   --length SECONDS       stop after this much video
   --first-frame-only     quit once the first picture is shown
   --screenshot OUT.ppm   save the first picture as the window shows it
@@ -32,6 +37,9 @@ Developer options
                          (space left right up down q f m n p 9 0)
   fpv decode-bench FILE [--start SECONDS] [--seconds N]
                          decode only, no window; prints timing markers";
+
+/// Whether to print `FPVBENCH` measurement lines (`--stats`).
+static STATS: AtomicBool = AtomicBool::new(false);
 
 /// Options that are followed by a value.
 const WITH_VALUE: &[&str] = &[
@@ -94,18 +102,43 @@ fn number(args: &[String], name: &str) -> Result<Option<f64>, String> {
 
 fn play_all(args: &[String]) -> Result<(), String> {
     let has = |name: &str| args.iter().any(|a| a == name);
+    STATS.store(has("--stats"), Ordering::Relaxed);
     let named = files(args);
     if named.is_empty() {
         return Err(USAGE.to_string());
     }
-    let explicit_list = named.len() > 1;
-    let (list, mut index) = playlist::build(&named);
-    let mut volume = (number(args, "--volume")?.unwrap_or(100.0) / 100.0) as f32;
+    let list = playlist::build(&named);
+    if list.files.is_empty() {
+        return Err("no video files found there".into());
+    }
+    let path_at = |i: usize| list.files[i].to_string_lossy().into_owned();
+    let mut index = list.index;
+    let mut ctx = play::Context {
+        window: None,
+        warm: Vec::new(),
+        volume: (number(args, "--volume")?.unwrap_or(100.0) / 100.0) as f32,
+        switch_started: None,
+        script: match args.iter().position(|a| a == "--script") {
+            Some(i) => play::parse_script(args.get(i + 1).map_or("", |s| s))?,
+            None => Vec::new(),
+        },
+        script_origin: None,
+    };
     let mut first = true;
     loop {
-        let path = list[index].to_string_lossy();
+        let path = path_at(index);
+        // The files on either side, to be opened ahead of time.
+        let mut neighbours = Vec::new();
+        if !has("--no-preload") {
+            if index + 1 < list.files.len() {
+                neighbours.push(path_at(index + 1));
+            }
+            if index > 0 {
+                neighbours.push(path_at(index - 1));
+            }
+        }
         let opts = play::Options {
-            // Start position and length apply to the file that was asked for.
+            // Start position and length apply to the first file only.
             start_s: if first {
                 number(args, "--start")?
             } else {
@@ -121,40 +154,35 @@ fn play_all(args: &[String]) -> Result<(), String> {
                 .iter()
                 .position(|a| a == "--screenshot")
                 .and_then(|i| args.get(i + 1).cloned()),
-            volume,
             no_audio: has("--no-audio"),
             debug: has("--debug"),
-            script: match args.iter().position(|a| a == "--script") {
-                Some(i) if first => play::parse_script(args.get(i + 1).map_or("", |s| s))?,
-                _ => Vec::new(),
-            },
+            neighbours,
         };
         first = false;
-        let (outcome, new_volume) = match play::play(&path, opts) {
-            Ok(result) => result,
+        let outcome = match play::play(&path, opts, &mut ctx) {
+            Ok(outcome) => outcome,
             // A broken file in a folder should not end the session.
-            Err(e) if list.len() > 1 => {
+            Err(e) if list.files.len() > 1 => {
                 eprintln!("fpv: {path}: {e}");
-                (Outcome::Next, volume)
+                Outcome::Next
             }
             Err(e) => return Err(e),
         };
-        volume = new_volume;
         index = match outcome {
             Outcome::Quit => return Ok(()),
-            // Reaching the end moves on only through a list the user
-            // spelled out; a single opened file just ends.
-            Outcome::Ended if !explicit_list => return Ok(()),
-            Outcome::Ended | Outcome::Next if index + 1 < list.len() => index + 1,
+            Outcome::Ended if !list.auto_advance => return Ok(()),
+            Outcome::Ended | Outcome::Next if index + 1 < list.files.len() => index + 1,
             Outcome::Ended | Outcome::Next => return Ok(()),
             Outcome::Previous => index.saturating_sub(1),
         };
+        ctx.switch_started = Some(Instant::now());
     }
 }
 
 /// Decode as fast as possible, no window, no sound. Shows the cost of our
 /// own open + decode path, to compare with the `ffmpeg` tool on the same clip.
 fn decode_bench(path: &str, args: &[String]) -> Result<(), String> {
+    STATS.store(true, Ordering::Relaxed);
     let start_at = number(args, "--start")?;
     let seconds = number(args, "--seconds")?;
     let err = |e: fpv_decode::Error| e.to_string();
@@ -196,9 +224,13 @@ fn decode_bench(path: &str, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Print a marker line right away. Flushed so the harness can timestamp it;
-/// errors ignored so a reader that went away (`| head`) does not crash us.
+/// Print a measurement line right away, if `--stats` asked for them.
+/// Flushed so the harness can timestamp it; errors ignored so a reader
+/// that went away (`| head`) does not crash us.
 pub(crate) fn say(line: std::fmt::Arguments) {
+    if !STATS.load(Ordering::Relaxed) {
+        return;
+    }
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{line}");
     let _ = out.flush();

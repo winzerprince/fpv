@@ -1,0 +1,41 @@
+name: ci
+
+# Runs on pull requests only (plus pushes to main for releases), so every
+# change is checked once, not once on the branch and again after merge.
+# Docs-only changes skip CI to save minutes.
+on:
+  pull_request:
+    branches: [main, dev]
+    paths-ignore: ["**.md", "docs/**"]
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", "docs/**"]
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      # FFmpeg headers for fpv-decode, the ffmpeg tool to make test clips,
+      # clang, which generates the Rust bindings from the C headers, and
+      # Wayland libraries for fpv-present. (CI has no screen: window code is
+      # compiled and linted here but only exercised on a real desktop.)
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q --no-install-recommends \
+            ffmpeg libavcodec-dev libavformat-dev libavutil-dev pkg-config clang \
+            libwayland-dev
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace

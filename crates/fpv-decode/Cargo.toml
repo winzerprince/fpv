@@ -1,0 +1,16 @@
+[package]
+name = "fpv-decode"
+description = "Open a media file and decode its video stream into pictures (FFmpeg underneath)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# Safe wrapper over the system FFmpeg libraries. Only the parts we use are
+# enabled, to keep build time and binary size down.
+ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", "format"] }
+
+[lints]
+workspace = true

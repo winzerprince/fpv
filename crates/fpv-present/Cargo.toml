@@ -1,0 +1,26 @@
+[package]
+name = "fpv-present"
+description = "Put decoded pictures on screen: a Wayland window drawn with OpenGL ES."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# Talk to the Wayland compositor (the program that owns the screen).
+wayland-client = "0.31"
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+# Glue between a Wayland surface and the GPU driver.
+wayland-egl = "0.32"
+khronos-egl = { version = "6", features = ["dynamic"] }
+libloading = "0.8"
+# OpenGL ES function bindings.
+glow = "0.16"
+
+# This crate must call C graphics APIs, so it cannot inherit the workspace's
+# `forbid(unsafe_code)`. Unsafe is still denied by default here and allowed
+# only in the modules that talk to the GPU.
+[lints.rust]
+unsafe_code = "deny"

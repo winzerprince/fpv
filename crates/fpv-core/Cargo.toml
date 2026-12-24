@@ -1,0 +1,11 @@
+[package]
+name = "fpv-core"
+description = "Pure playback logic: when to show, wait for, or drop a picture. No I/O."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true

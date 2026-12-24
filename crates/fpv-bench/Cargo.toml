@@ -1,0 +1,11 @@
+[package]
+name = "fpv-bench"
+description = "Benchmark harness: runs video players on clips and records startup, drops, seek, CPU."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[lints]
+workspace = true

@@ -1,0 +1,5 @@
+# One clip per line: alias<TAB>absolute path
+# Copy to bench/clips.local.tsv (git-ignored) and point at your own files.
+# The alias is what appears in reports, so real file names stay private.
+av1-2160p24	/path/to/some-4k-av1.webm
+vp9-1080p30	/path/to/some-1080p-vp9.webm

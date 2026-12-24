@@ -1,0 +1,17 @@
+[workspace]
+resolver = "2"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+rust-version = "1.85"
+repository = "https://github.com/winzerprince/fpv"
+
+[workspace.lints.rust]
+unsafe_code = "forbid" # FFI crates will opt out explicitly, one by one.
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+debug = "line-tables-only" # keeps profiles readable at near-zero runtime cost

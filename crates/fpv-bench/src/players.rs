@@ -219,6 +219,38 @@ pub fn ffmpeg_metrics(out: &Output, clip_fps: f64) -> Metrics {
 
 // ---------------------------------------------------------------- fpv
 
+/// fpv playing in a window. It prints the same markers as the mpv probe
+/// script, so `mpv_metrics` reads its drop counters too.
+pub fn fpv_cmd(fpv: &Path, test: Test, job: &Job) -> Command {
+    let mut c = Command::new(fpv);
+    c.arg(job.clip);
+    match test {
+        Test::Startup => c.arg("--first-frame-only"),
+        _ => c
+            .args(["--start", &job.start_s.to_string()])
+            .args(["--length", &job.length_s.to_string()]),
+    };
+    c
+}
+
+pub fn fpv_metrics(test: Test, out: &Output) -> Metrics {
+    let mut m = mpv_metrics(test, out);
+    if test == Test::Playback {
+        // Extra detail only fpv reports: cost of upload + draw + present.
+        let last = out
+            .lines
+            .iter()
+            .rev()
+            .find_map(|l| markers::parse(&l.text).filter(|m| m.event == "stats"));
+        for key in ["shown", "show_ms_avg", "show_ms_max"] {
+            if let Some(v) = last.as_ref().and_then(|s| s.num(key)) {
+                m.push((key, v));
+            }
+        }
+    }
+    m
+}
+
 /// fpv's own decode path with no window: `fpv decode-bench`. Comparable to
 /// `ffmpeg_cmd`, so we can see what our glue around FFmpeg costs.
 pub fn fpv_decode_cmd(fpv: &Path, test: Test, job: &Job) -> Command {
@@ -375,6 +407,19 @@ mod tests {
         let m = ffmpeg_metrics(&out, 60.0);
         assert_eq!(get(&m, "decode_fps"), Some(30.0));
         assert_eq!(get(&m, "decode_speed_x"), Some(0.5));
+    }
+
+    #[test]
+    fn fpv_playback_adds_show_cost_to_the_common_counters() {
+        let out = output(&[(
+            1,
+            "FPVBENCH stats shown=297 drop_vo=3 drop_dec=0 mistimed=0 delayed=0 avsync=0 \
+             show_ms_avg=1.76 show_ms_max=98.79",
+        )]);
+        let m = fpv_metrics(Test::Playback, &out);
+        assert_eq!(get(&m, "dropped_at_display"), Some(3.0));
+        assert_eq!(get(&m, "shown"), Some(297.0));
+        assert_eq!(get(&m, "show_ms_avg"), Some(1.76));
     }
 
     #[test]

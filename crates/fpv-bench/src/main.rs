@@ -15,7 +15,7 @@ fpv-bench: measure video players on your own clips
 
 --clips   text file, one `alias<TAB>path` per line (see bench/clips.example.tsv)
 --length  seconds of playback per test (default 15)
---only    run just these players: mpv-default, mpv-hwdec, mpv-fast, vlc, ffmpeg-decode, fpv-decode
+--only    run just these players: mpv-default, mpv-hwdec, mpv-fast, vlc, ffmpeg-decode, fpv-decode, fpv
 
 Windows will open while it runs. Leave the machine alone for clean numbers.";
 
@@ -176,6 +176,21 @@ fn run(args: &[String]) -> Result<(), String> {
                     out.map(|o| players::mpv_metrics(test, &o)),
                 );
             }
+        }
+        if wanted("fpv") && fpv.exists() {
+            let cmd = |t| players::fpv_cmd(&fpv, t, &job);
+            let first = startup(|| {
+                exec(&mut cmd(Test::Startup), Duration::from_secs(30), None)
+                    .map(|o| players::fpv_metrics(Test::Startup, &o))
+            });
+            record(&mut emit, a, "fpv", first);
+            let out = exec(&mut cmd(Test::Playback), play_timeout, None);
+            record(
+                &mut emit,
+                a,
+                "fpv",
+                out.map(|o| players::fpv_metrics(Test::Playback, &o)),
+            );
         }
         if wanted("vlc") {
             // VLC cannot quit after one frame, so we kill it when the frame shows.

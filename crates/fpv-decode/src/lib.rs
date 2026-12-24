@@ -59,6 +59,66 @@ impl Frame {
     pub fn height(&self) -> u32 {
         self.inner.height()
     }
+
+    /// How the pixels are laid out in memory.
+    pub fn layout(&self) -> Layout {
+        use ffmpeg::format::Pixel;
+        match self.inner.format() {
+            // YUVJ420P is the same layout, marked as full range.
+            Pixel::YUV420P | Pixel::YUVJ420P => Layout::Yuv420p8,
+            other => Layout::Other(format!("{other:?}")),
+        }
+    }
+
+    /// Plane `index` (0 = Y, 1 = U, 2 = V for `Layout::Yuv420p8`).
+    pub fn plane(&self, index: usize) -> PlaneRef<'_> {
+        PlaneRef {
+            data: self.inner.data(index),
+            stride: self.inner.stride(index),
+            width: self.inner.plane_width(index),
+            height: self.inner.plane_height(index),
+        }
+    }
+
+    /// Which YUV standard the file declares, if any.
+    pub fn color_space(&self) -> ColorSpace {
+        use ffmpeg::color::Space;
+        match self.inner.color_space() {
+            Space::BT709 => ColorSpace::Bt709,
+            Space::BT470BG | Space::SMPTE170M => ColorSpace::Bt601,
+            _ => ColorSpace::Unknown,
+        }
+    }
+
+    /// True if brightness uses the whole 0..255 range (rare for video).
+    pub fn full_range(&self) -> bool {
+        self.inner.color_range() == ffmpeg::color::Range::JPEG
+            || self.inner.format() == ffmpeg::format::Pixel::YUVJ420P
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Layout {
+    /// Three planes, one byte per sample, colour planes half size each way.
+    Yuv420p8,
+    /// Something we do not handle yet (the name is FFmpeg's).
+    Other(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ColorSpace {
+    Bt601,
+    Bt709,
+    Unknown,
+}
+
+/// A borrowed view of one plane. `stride` is bytes per row in memory, which
+/// can exceed `width` because decoders pad rows.
+pub struct PlaneRef<'a> {
+    pub data: &'a [u8],
+    pub stride: usize,
+    pub width: u32,
+    pub height: u32,
 }
 
 pub struct VideoReader {

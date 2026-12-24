@@ -1,7 +1,7 @@
 //! End-to-end tests on a tiny clip made with the `ffmpeg` command-line tool:
 //! 2 seconds, 320x240, 30 frames per second, a keyframe every 10 frames.
 
-use fpv_decode::VideoReader;
+use fpv_decode::{Layout, VideoReader};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::OnceLock;
@@ -87,4 +87,24 @@ fn file_without_video_is_an_error() {
         .success();
     assert!(ok);
     assert!(VideoReader::open(&path).is_err());
+}
+
+#[test]
+fn frames_expose_their_three_planes() {
+    let mut reader = VideoReader::open(clip()).unwrap();
+    let frame = reader.next_frame().unwrap().unwrap();
+    assert_eq!(frame.layout(), Layout::Yuv420p8);
+    let sizes: Vec<_> = (0..3)
+        .map(|i| (frame.plane(i).width, frame.plane(i).height))
+        .collect();
+    assert_eq!(sizes, [(320, 240), (160, 120), (160, 120)]);
+    for i in 0..3 {
+        let p = frame.plane(i);
+        assert!(p.stride >= p.width as usize);
+        assert!(p.data.len() >= p.stride * p.height as usize);
+    }
+    // The test pattern is not a flat colour: brightness must vary.
+    let y = frame.plane(0);
+    let row = &y.data[..y.width as usize];
+    assert!(row.iter().max() != row.iter().min());
 }

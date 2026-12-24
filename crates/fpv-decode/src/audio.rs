@@ -39,7 +39,7 @@ impl AudioReader {
     pub fn open(path: impl AsRef<Path>) -> Result<Option<Self>> {
         let path = path.as_ref();
         let named = |e: ffmpeg::Error| Error(format!("{}: {e}", path.display()));
-        ffmpeg::init().map_err(named)?;
+        crate::init().map_err(named)?;
         let input = ffmpeg::format::input(path).map_err(named)?;
         let Some(stream) = input.streams().best(ffmpeg::media::Type::Audio) else {
             return Ok(None);

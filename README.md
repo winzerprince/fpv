@@ -5,13 +5,14 @@ videos open quickly, do not stall, and do not cut the sound, even on weak
 hardware.
 
 **Status: early but usable.** Plays picture and sound in sync, seeks, pauses,
-walks through a folder. No subtitles, no on-screen display (status is in the
+plays folders and flips between files instantly. No subtitles, no on-screen display (status is in the
 window title), 8-bit video only for now.
 
 ## Use
 
 ```sh
-fpv movie.webm
+fpv movie.webm        # play one file
+fpv ~/Videos/trip     # play every video in a folder, in name order
 ```
 
 | Key | Does |
@@ -26,7 +27,9 @@ fpv movie.webm
 | q or Esc | quit |
 
 Open one file and `n` / `p` walk through the other videos in its folder,
-handy for reviewing many clips. `fpv --help` lists the options.
+handy for reviewing many clips. The files on either side are opened in the
+background, so switching takes a few milliseconds (`--no-preload` turns that
+off to save memory). `fpv --help` lists the options.
 
 ## Install
 

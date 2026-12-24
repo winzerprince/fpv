@@ -224,7 +224,8 @@ pub fn ffmpeg_metrics(out: &Output, clip_fps: f64) -> Metrics {
 pub fn fpv_cmd(fpv: &Path, test: Test, job: &Job) -> Command {
     let mut c = Command::new(fpv);
     // Volume 0: the sound path runs in full, silently (like mpv --mute).
-    c.arg(job.clip).args(["--volume", "0"]);
+    c.arg(job.clip)
+        .args(["--volume", "0", "--stats", "--no-preload"]);
     match test {
         Test::Startup => c.arg("--first-frame-only"),
         Test::Playback => c

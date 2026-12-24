@@ -11,10 +11,12 @@ const USAGE: &str = "\
 fpv-bench: measure video players on your own clips
 
   fpv-bench run --clips FILE --out FILE.csv [--length SECONDS] [--only NAME,NAME]
+                [--fpv PATH]
   fpv-bench report FILE.csv
 
 --clips   text file, one `alias<TAB>path` per line (see bench/clips.example.tsv)
 --length  seconds of playback per test (default 15)
+--fpv     the fpv binary to measure (default: the one built next to fpv-bench)
 --only    run just these players: mpv-default, mpv-hwdec, mpv-fast, vlc, ffmpeg-decode, fpv-decode, fpv
 
 Windows will open while it runs. Leave the machine alone for clean numbers.";
@@ -70,10 +72,14 @@ fn run(args: &[String]) -> Result<(), String> {
     fs::write(&lua, include_str!("mpv_probe.lua")).map_err(|e| e.to_string())?;
 
     // The fpv binary built next to this one (same target directory).
-    let fpv: PathBuf = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("fpv")))
-        .unwrap_or_default();
+    // ...unless --fpv points at another one (an installed release build).
+    let fpv: PathBuf = match flag(args, "--fpv") {
+        Some(path) => PathBuf::from(path),
+        None => std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join("fpv")))
+            .unwrap_or_default(),
+    };
 
     let mut csv = fs::File::create(out_path).map_err(|e| format!("{out_path}: {e}"))?;
     writeln!(csv, "{}", report::HEADER).map_err(|e| e.to_string())?;

@@ -3,6 +3,30 @@
 Every optimization gets an entry: what changed, the number before, the
 number after, how it was measured. Newest first.
 
+## 2026-12-24 — sound, sync and seek: fpv vs mpv-fast (NOISY, to be re-run)
+
+First run with sound. `fpv-bench --only mpv-fast,fpv --length 10`, debug
+build of fpv, **system load 14-16**, so again direction only.
+
+| clip | metric | mpv-fast | fpv |
+|---|---|---:|---:|
+| av1-1080p60 | first frame ms | 1897 | 692 |
+| | seek median / worst ms | 801 / 1045 | 366 / 600 |
+| | audio gaps | 1 | 1 |
+| | dropped pictures | 115 | 42 |
+| av1-2160p24-hi | first frame ms | 1925 | 1169 |
+| | seek median / worst ms | 1326 / 5397 | 288 / 392 |
+| | audio gaps | 8 | 0 |
+| | peak memory MB | 468 | 335 |
+
+Found by this run: on the 4K clip fpv's picture slid 8.5 s behind the sound,
+because the starved decoder never had a newer picture to drop to. Fixed the
+same day with the catch-up jump (see `how-it-works/audio.md`); a re-run of
+4K60 under the same load kept the gap near 1 s with `catch_ups=2`.
+
+fpv's seek numbers are for landing on a keyframe (what the arrow keys do),
+mpv's default is the same kind of seek.
+
 ## 2026-12-24 — first picture: fpv vs mpv (NOISY, to be re-run)
 
 Not an optimization; first end-to-end comparison. `fpv-bench --only

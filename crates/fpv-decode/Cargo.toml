@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 # Safe wrapper over the system FFmpeg libraries. Only the parts we use are
 # enabled, to keep build time and binary size down.
-ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", "format"] }
+ffmpeg-next = { version = "9.1", default-features = false, features = ["codec", "format", "software-resampling"] }
 
 [lints]
 workspace = true

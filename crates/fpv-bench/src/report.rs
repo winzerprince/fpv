@@ -70,12 +70,13 @@ pub fn markdown(rows: &[Row]) -> String {
         let info = |m: &str| find(CLIP_INFO, m).unwrap_or_else(|| "?".into());
         let _ = writeln!(
             md,
-            "### {clip}\n\n{} {}x{} at {} fps, {} s long\n",
+            "### {clip}\n\n{} {}x{} at {} fps, {} s long. System load before the run: {}\n",
             info("codec"),
             info("width"),
             info("height"),
             info("fps"),
-            info("duration_s")
+            info("duration_s"),
+            info("load_1m")
         );
         let measured = || of_clip.iter().filter(|r| r.player != CLIP_INFO);
         let players = unique(measured().map(|r| r.player.as_str()));

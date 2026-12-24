@@ -7,14 +7,16 @@ Living document. Update it in the same pull request that changes the system.
 ```
 fpv/
 ├── crates/
-│   └── fpv-bench/     measuring tool (see how-it-works/bench.md)
+│   ├── fpv-bench/     measuring tool (see how-it-works/bench.md)
+│   ├── fpv-decode/    file → decoded pictures (see how-it-works/decode.md)
+│   └── fpv/           the program; so far only `fpv decode-bench`
 ├── bench/             clip list template; private lists and results stay local
 ├── docs/
 └── .github/workflows/ CI: format, lint, test
 ```
 
-Only `fpv-bench` exists. Everything below is the **plan**, and each part gets
-built only when a milestone needs it.
+There is no window and no sound yet. Everything below is the **plan**, and
+each part gets built only when a milestone needs it.
 
 ## The problem, in one picture
 
@@ -43,8 +45,7 @@ with it) starves and you hear a gap. The design rule for fpv follows from that:
 | Crate | Job | Notes |
 |---|---|---|
 | `fpv-core` | clock, A/V sync decisions, playback state | pure logic, no I/O, fully unit-tested |
-| `fpv-demux` | read file, split into packets | FFmpeg; own thread; read-ahead sized by bitrate |
-| `fpv-decode` | packets → pictures | hardware (VAAPI) when the GPU supports the codec, else software (dav1d for AV1) |
+| `fpv-decode` | **exists.** file → packets → pictures | FFmpeg; software decode first (see decision 0004); will be split into a demux thread and a decode thread when audio arrives |
 | `fpv-audio` | sound out | PipeWire; real-time thread; lock-free ring buffer; **is the master clock** |
 | `fpv-present` | pictures → screen | Wayland-native; timing from compositor feedback, not sleep guesses |
 | `fpv-trace` | per-frame timestamps at every stage | always on, cheap; makes bottlenecks visible |

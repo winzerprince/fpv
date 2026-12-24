@@ -136,6 +136,14 @@ pub struct VideoReader {
     draining: bool,
 }
 
+/// One-time FFmpeg setup. FFmpeg prints warnings about harmless quirks in
+/// files straight to the terminal; keep only real errors.
+pub(crate) fn init() -> std::result::Result<(), ffmpeg::Error> {
+    ffmpeg::init()?;
+    ffmpeg::util::log::set_level(ffmpeg::util::log::Level::Error);
+    Ok(())
+}
+
 pub(crate) fn ratio(r: ffmpeg::Rational) -> f64 {
     if r.denominator() == 0 {
         0.0
@@ -148,7 +156,7 @@ impl VideoReader {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let path = path.as_ref();
         let named = |e: ffmpeg::Error| Error(format!("{}: {e}", path.display()));
-        ffmpeg::init().map_err(named)?;
+        crate::init().map_err(named)?;
 
         let input = ffmpeg::format::input(path).map_err(named)?;
         let stream = input

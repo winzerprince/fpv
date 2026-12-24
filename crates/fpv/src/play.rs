@@ -49,14 +49,30 @@ pub struct Options {
     /// Developer tool: save what the window shows after the first picture
     /// as a PPM image at this path.
     pub screenshot: Option<String>,
-    /// 0.0 to 1.0.
-    pub volume: f32,
     pub no_audio: bool,
     /// Print the player's internal state twice a second.
     pub debug: bool,
-    /// Key presses to replay: (seconds after the first picture, key code),
-    /// in time order. For tests and benchmarks.
+    /// Files the user is likely to open next (previous and next in the
+    /// folder). They are opened in the background so switching is instant.
+    pub neighbours: Vec<String>,
+}
+
+/// What survives from one file to the next.
+pub struct Context {
+    /// The window is kept open across files: no flicker, no setup cost.
+    pub window: Option<Window>,
+    /// Neighbouring files already opened, each with its first pictures
+    /// decoded and waiting.
+    pub warm: Vec<(String, VideoSession)>,
+    /// 0.0 to 1.0.
+    pub volume: f32,
+    /// When the user asked to change file (to report how long it took).
+    pub switch_started: Option<Instant>,
+    /// Key presses to replay: (seconds after the very first picture, key
+    /// code), in time order. For tests and benchmarks; carries on across files.
     pub script: Vec<(f64, u32)>,
+    /// When the very first picture appeared.
+    pub script_origin: Option<Instant>,
 }
 
 /// Why playback of this file stopped.
@@ -288,6 +304,12 @@ struct Player {
     paused: bool,
     volume: f32,
     muted: bool,
+    warm: Vec<(String, VideoSession)>,
+    script: Vec<(f64, u32)>,
+    script_origin: Option<Instant>,
+    /// True once the neighbours have been opened in the background.
+    preloaded: bool,
+    switch_started: Option<Instant>,
     /// Timestamp of the picture on screen.
     position_s: f64,
     duration_s: f64,
@@ -304,20 +326,47 @@ struct Player {
 
 /// Returns why playback stopped, and the volume the user left it at (so
 /// it carries over to the next file).
-pub fn play(path: &str, opts: Options) -> Result<(Outcome, f32), String> {
+/// A video decode thread and the two channels to talk to it. Dropping it
+/// closes the channels, which makes the thread exit.
+pub struct VideoSession {
+    frames: Receiver<Decoded>,
+    cmds: Sender<VideoCmd>,
+}
+
+impl VideoSession {
+    /// Open `path` on a new thread and start decoding. The thread fills
+    /// its small queue (4 pictures) and then sleeps until someone takes
+    /// them, so an unused session costs memory but no CPU.
+    pub fn spawn(path: &str, start_s: Option<f64>) -> Result<Self, String> {
+        let (frame_tx, frames) = sync_channel::<Decoded>(QUEUE_LEN);
+        let (cmds, cmd_rx) = mpsc::channel();
+        let path = path.to_string();
+        spawn("video-decode", move || {
+            let failures = frame_tx.clone();
+            if let Err(e) = video_thread(path, start_s, frame_tx, cmd_rx) {
+                let _ = failures.send(Decoded::Failed(e.to_string()));
+            }
+        })?;
+        Ok(Self { frames, cmds })
+    }
+}
+
+pub fn play(path: &str, opts: Options, ctx: &mut Context) -> Result<Outcome, String> {
     let t0 = Instant::now();
-    let (frame_tx, frames) = sync_channel::<Decoded>(QUEUE_LEN);
-    let (video_cmds, video_cmd_rx) = mpsc::channel();
+    // Use the session opened ahead of time for this file, if there is one.
+    let warm_index = ctx.warm.iter().position(|(p, _)| p == path);
+    let session = match warm_index {
+        Some(i) if opts.start_s.is_none() => ctx.warm.swap_remove(i).1,
+        _ => VideoSession::spawn(path, opts.start_s)?,
+    };
+    // Keep only sessions that are still neighbours of the new file.
+    ctx.warm.retain(|(p, _)| opts.neighbours.contains(p));
+    let VideoSession {
+        frames,
+        cmds: video_cmds,
+    } = session;
     let (audio_cmds, audio_cmd_rx) = mpsc::channel();
     let (setup_tx, audio_setup) = mpsc::channel();
-
-    let (p, start) = (path.to_string(), opts.start_s);
-    spawn("video-decode", move || {
-        let failures = frame_tx.clone();
-        if let Err(e) = video_thread(p, start, frame_tx, video_cmd_rx) {
-            let _ = failures.send(Decoded::Failed(e.to_string()));
-        }
-    })?;
     if opts.no_audio {
         let _ = setup_tx.send(AudioSetup::Silent);
     } else {
@@ -335,10 +384,12 @@ pub fn play(path: &str, opts: Options) -> Result<(Outcome, f32), String> {
     let name = std::path::Path::new(path)
         .file_name()
         .map_or(path.to_string(), |n| n.to_string_lossy().into_owned());
-    let window = Window::open(&format!("{name} - fpv"), size).map_err(|e| e.to_string())?;
+    let window = match ctx.window.take() {
+        Some(window) => window,
+        None => Window::open(&format!("{name} - fpv"), size).map_err(|e| e.to_string())?,
+    };
     say(format_args!("FPVBENCH window_open ms={:.1}", ms_since(t0)));
 
-    let volume = opts.volume.clamp(0.0, 1.0);
     Player {
         window,
         name,
@@ -355,8 +406,13 @@ pub fn play(path: &str, opts: Options) -> Result<(Outcome, f32), String> {
         awaiting_first: true,
         video_ended: false,
         paused: false,
-        volume,
+        volume: ctx.volume.clamp(0.0, 1.0),
         muted: false,
+        warm: std::mem::take(&mut ctx.warm),
+        script: std::mem::take(&mut ctx.script),
+        script_origin: ctx.script_origin,
+        preloaded: false,
+        switch_started: ctx.switch_started.take(),
         position_s: 0.0,
         duration_s,
         first_pts: None,
@@ -366,7 +422,7 @@ pub fn play(path: &str, opts: Options) -> Result<(Outcome, f32), String> {
         clock_seen: (f64::NAN, Instant::now()),
         last_catch_up: None,
     }
-    .run()
+    .run(ctx)
 }
 
 fn spawn(name: &str, f: impl FnOnce() + Send + 'static) -> Result<(), String> {
@@ -382,10 +438,36 @@ fn ms_since(t: Instant) -> f64 {
 }
 
 impl Player {
-    fn run(mut self) -> Result<(Outcome, f32), String> {
-        let outcome = self.run_loop()?;
+    fn run(mut self, ctx: &mut Context) -> Result<Outcome, String> {
+        let outcome = self.run_loop();
         self.stats.report(self.gaps());
-        Ok((outcome, self.volume))
+        // Hand the long-lived parts back for the next file.
+        ctx.window = Some(self.window);
+        ctx.warm = self.warm;
+        ctx.script = self.script;
+        ctx.script_origin = self.script_origin;
+        ctx.volume = self.volume;
+        outcome
+    }
+
+    /// Open the neighbouring files in the background, shortly after this
+    /// one has started, so their first pictures are ready if the user
+    /// flips to them. Waiting a moment keeps this file's own start fast.
+    fn preload_neighbours(&mut self) {
+        let settled = self
+            .first_shown
+            .is_some_and(|t| t.elapsed() > Duration::from_millis(300));
+        if self.preloaded || !settled {
+            return;
+        }
+        self.preloaded = true;
+        for path in &self.opts.neighbours {
+            if !self.warm.iter().any(|(p, _)| p == path) {
+                if let Ok(session) = VideoSession::spawn(path, None) {
+                    self.warm.push((path.clone(), session));
+                }
+            }
+        }
     }
 
     fn run_loop(&mut self) -> Result<Outcome, String> {
@@ -398,17 +480,18 @@ impl Player {
                 }
             }
             // Replay scripted key presses whose time has come.
-            while let (Some(t0), Some(&(at, key))) = (self.first_shown, self.opts.script.first()) {
+            while let (Some(t0), Some(&(at, key))) = (self.script_origin, self.script.first()) {
                 if t0.elapsed().as_secs_f64() < at {
                     break;
                 }
-                self.opts.script.remove(0);
+                self.script.remove(0);
                 if let Some(outcome) = self.handle(Event::Key(key)) {
                     return Ok(outcome);
                 }
             }
             self.poll_audio_setup();
             self.take_decoded()?;
+            self.preload_neighbours();
 
             if Instant::now() >= next_report {
                 next_report += Duration::from_millis(500);
@@ -436,6 +519,7 @@ impl Player {
                 self.awaiting_first = false;
                 self.start_clock_at(pts);
                 self.first_shown.get_or_insert_with(Instant::now);
+                self.script_origin.get_or_insert_with(Instant::now);
                 if let Some(asked) = self.seek_started.take() {
                     say(format_args!(
                         "FPVBENCH seek ms={:.1} to={pts:.2}",
@@ -444,6 +528,9 @@ impl Player {
                 }
                 if self.stats.shown == 1 {
                     say(format_args!("FPVBENCH first_frame"));
+                    if let Some(asked) = self.switch_started.take() {
+                        say(format_args!("FPVBENCH switch ms={:.1}", ms_since(asked)));
+                    }
                     if let Some(path) = &self.opts.screenshot {
                         let (w, h, rgb) = self.window.screenshot();
                         // PPM: a three-line text header, then raw RGB bytes.

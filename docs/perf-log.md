@@ -3,6 +3,20 @@
 Every optimization gets an entry: what changed, the number before, the
 number after, how it was measured. Newest first.
 
+## 2026-12-24 — opening neighbours ahead of time
+
+Change: the previous and next files are opened in the background and the
+window is reused. Measured with `fpv FILE --stats --script "2.5:n 5:p 7.5:n 9:q"`
+on a 4K AV1 clip and its folder neighbours, debug build, system load ~2.
+
+| | switch 1 (next) | switch 2 (previous) | switch 3 (next) |
+|---|---:|---:|---:|
+| before (`--no-preload`) | 87 ms | 146 ms | 65 ms |
+| after (default) | 9 ms | 27 ms | 3 ms |
+
+"Switch" is key press to the new file's first picture on screen. Cost: each
+warm neighbour holds an open decoder and up to 4 decoded pictures in memory.
+
 ## 2026-12-24 — sound, sync and seek: fpv vs mpv-fast (NOISY, to be re-run)
 
 First run with sound. `fpv-bench --only mpv-fast,fpv --length 10`, debug

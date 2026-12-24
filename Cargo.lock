@@ -197,7 +197,7 @@ checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "fpv"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fpv-audio",
  "fpv-core",
@@ -207,7 +207,7 @@ dependencies = [
 
 [[package]]
 name = "fpv-audio"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "fpv-core",
  "pipewire",
@@ -216,22 +216,22 @@ dependencies = [
 
 [[package]]
 name = "fpv-bench"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "fpv-core"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "fpv-decode"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "ffmpeg-next",
 ]
 
 [[package]]
 name = "fpv-present"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "glow",
  "khronos-egl",

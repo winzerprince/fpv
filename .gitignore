@@ -2,3 +2,5 @@
 # Local benchmark inputs/outputs: real clip paths are private, never commit.
 /bench/clips.local.tsv
 /bench/out/
+# mpv screenshots taken by accident while a benchmark window has focus
+/mpv-shot*

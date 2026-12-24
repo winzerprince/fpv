@@ -35,8 +35,20 @@ pub enum Event {
 /// Linux key codes we care about (from `linux/input-event-codes.h`).
 pub mod keys {
     pub const ESC: u32 = 1;
+    pub const NUM_9: u32 = 10;
+    pub const NUM_0: u32 = 11;
     pub const Q: u32 = 16;
+    pub const P: u32 = 25;
     pub const F: u32 = 33;
+    pub const N: u32 = 49;
+    pub const M: u32 = 50;
+    pub const SPACE: u32 = 57;
+    pub const UP: u32 = 103;
+    pub const PAGE_UP: u32 = 104;
+    pub const LEFT: u32 = 105;
+    pub const RIGHT: u32 = 106;
+    pub const DOWN: u32 = 108;
+    pub const PAGE_DOWN: u32 = 109;
 }
 
 type Egl = egl::DynamicInstance<egl::EGL1_4>;
@@ -58,7 +70,7 @@ pub struct Window {
     egl: Egl,
     egl_display: egl::Display,
     egl_surface: egl::Surface,
-    _egl_context: egl::Context,
+    egl_context: egl::Context,
     egl_window: WlEglSurface,
     toplevel: xdg_toplevel::XdgToplevel,
     _xdg_surface: xdg_surface::XdgSurface,
@@ -170,7 +182,7 @@ impl Window {
             egl,
             egl_display,
             egl_surface,
-            _egl_context: egl_context,
+            egl_context,
             egl_window,
             toplevel,
             _xdg_surface: xdg_surface,
@@ -244,6 +256,11 @@ impl Window {
         (w as u32, h as u32, rgb)
     }
 
+    /// Change the text in the title bar (our stand-in for an on-screen display).
+    pub fn set_title(&mut self, title: &str) {
+        self.toplevel.set_title(title.to_string());
+    }
+
     pub fn toggle_fullscreen(&mut self) {
         self.fullscreen = !self.fullscreen;
         if self.fullscreen {
@@ -251,6 +268,21 @@ impl Window {
         } else {
             self.toplevel.unset_fullscreen();
         }
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        // Release GPU objects explicitly, before the Wayland surface they
+        // draw into goes away; otherwise the driver keeps them, and opening
+        // the next window in the same process (next file) can fail.
+        let _ = self.egl.make_current(self.egl_display, None, None, None);
+        let _ = self.egl.destroy_surface(self.egl_display, self.egl_surface);
+        let _ = self.egl.destroy_context(self.egl_display, self.egl_context);
+        // The driver remembers displays by the address of the Wayland
+        // connection. A later connection can get the same address, and
+        // would then be handed this stale display unless we shut it down.
+        let _ = self.egl.terminate(self.egl_display);
     }
 }
 

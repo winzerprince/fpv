@@ -184,13 +184,18 @@ fn run(args: &[String]) -> Result<(), String> {
                     .map(|o| players::fpv_metrics(Test::Startup, &o))
             });
             record(&mut emit, a, "fpv", first);
-            let out = exec(&mut cmd(Test::Playback), play_timeout, None);
-            record(
-                &mut emit,
-                a,
-                "fpv",
-                out.map(|o| players::fpv_metrics(Test::Playback, &o)),
-            );
+            for (test, timeout) in [
+                (Test::Playback, play_timeout),
+                (Test::Seek, Duration::from_secs(90)),
+            ] {
+                let out = exec(&mut cmd(test), timeout, None);
+                record(
+                    &mut emit,
+                    a,
+                    "fpv",
+                    out.map(|o| players::fpv_metrics(test, &o)),
+                );
+            }
         }
         if wanted("vlc") {
             // VLC cannot quit after one frame, so we kill it when the frame shows.

@@ -181,7 +181,10 @@ mod tests {
 
     #[test]
     fn kills_on_timeout() {
-        let out = run(&mut sh("exec sleep 30"), Duration::from_millis(200), |_| false).unwrap();
+        let out = run(&mut sh("exec sleep 30"), Duration::from_millis(200), |_| {
+            false
+        })
+        .unwrap();
         assert!(out.timed_out);
         assert!(out.wall < Duration::from_secs(5));
     }

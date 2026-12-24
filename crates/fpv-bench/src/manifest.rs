@@ -47,7 +47,9 @@ mod tests {
 
     #[test]
     fn rejects_missing_tab_with_line_number() {
-        assert!(parse("ok\t/a\nbroken line\n").unwrap_err().contains("line 2"));
+        assert!(parse("ok\t/a\nbroken line\n")
+            .unwrap_err()
+            .contains("line 2"));
     }
 
     #[test]

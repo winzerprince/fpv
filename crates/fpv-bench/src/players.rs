@@ -126,7 +126,14 @@ pub const VLC_FIRST_PICTURE: &str = "Received first picture";
 pub fn vlc_cmd(test: Test, job: &Job) -> Command {
     let mut c = Command::new("vlc");
     // -I dummy: no GUI, just the video window. --gain=0: silent but audio runs.
-    c.args(["-I", "dummy", "--ignore-config", "--play-and-exit", "--gain=0", "-vv"]);
+    c.args([
+        "-I",
+        "dummy",
+        "--ignore-config",
+        "--play-and-exit",
+        "--gain=0",
+        "-vv",
+    ]);
     if test == Test::Playback {
         c.arg(format!("--start-time={}", job.start_s));
         c.arg(format!("--run-time={}", job.length_s));
@@ -161,8 +168,12 @@ pub fn vlc_metrics(test: Test, out: &Output) -> Metrics {
             ));
             m.push((
                 "audio_underruns",
-                out.count_lines_containing(&["underflow", "underrun", "playback way too", "deadlock"])
-                    as f64,
+                out.count_lines_containing(&[
+                    "underflow",
+                    "underrun",
+                    "playback way too",
+                    "deadlock",
+                ]) as f64,
             ));
             resource_metrics(out, &mut m);
         }
@@ -178,7 +189,8 @@ pub fn vlc_metrics(test: Test, out: &Output) -> Metrics {
 pub fn ffmpeg_cmd(job: &Job) -> Command {
     let mut c = Command::new("ffmpeg");
     c.args(["-hide_banner", "-ss", &job.start_s.to_string()]);
-    c.args(["-t", &job.length_s.to_string(), "-i"]).arg(job.clip);
+    c.args(["-t", &job.length_s.to_string(), "-i"])
+        .arg(job.clip);
     c.args(["-an", "-f", "null", "-"]);
     c
 }
@@ -245,9 +257,15 @@ mod tests {
     #[test]
     fn mpv_playback_takes_last_counters_and_worst_drift() {
         let out = output(&[
-            (1, "FPVBENCH stats drop_vo=1 drop_dec=0 mistimed=0 delayed=0 avsync=-0.2500"),
+            (
+                1,
+                "FPVBENCH stats drop_vo=1 drop_dec=0 mistimed=0 delayed=0 avsync=-0.2500",
+            ),
             (2, "[ao] Audio device underrun detected."),
-            (3, "FPVBENCH stats drop_vo=7 drop_dec=2 mistimed=4 delayed=1 avsync=0.0100"),
+            (
+                3,
+                "FPVBENCH stats drop_vo=7 drop_dec=2 mistimed=4 delayed=1 avsync=0.0100",
+            ),
         ]);
         let m = mpv_metrics(Test::Playback, &out);
         assert_eq!(get(&m, "dropped_at_display"), Some(7.0));
@@ -280,9 +298,18 @@ mod tests {
     fn vlc_counts_log_complaints() {
         let out = output(&[
             (300, "main decoder debug: Received first picture"),
-            (400, "main video output warning: picture is too late to be displayed (missing 80 ms)"),
-            (500, "main video output warning: picture is too late to be displayed (missing 90 ms)"),
-            (600, "main video output debug: picture might be displayed late (missing 9 ms)"),
+            (
+                400,
+                "main video output warning: picture is too late to be displayed (missing 80 ms)",
+            ),
+            (
+                500,
+                "main video output warning: picture is too late to be displayed (missing 90 ms)",
+            ),
+            (
+                600,
+                "main video output debug: picture might be displayed late (missing 9 ms)",
+            ),
         ]);
         assert_eq!(
             get(&vlc_metrics(Test::Startup, &out), "first_frame_ms"),

@@ -97,7 +97,12 @@ fn run(args: &[String]) -> Result<(), String> {
         emit(a, CLIP_INFO, "width", info.width.to_string());
         emit(a, CLIP_INFO, "height", info.height.to_string());
         emit(a, CLIP_INFO, "fps", format!("{:.3}", info.fps));
-        emit(a, CLIP_INFO, "duration_s", format!("{:.0}", info.duration_s));
+        emit(
+            a,
+            CLIP_INFO,
+            "duration_s",
+            format!("{:.0}", info.duration_s),
+        );
 
         let job = Job {
             clip: &clip.path,
@@ -111,27 +116,55 @@ fn run(args: &[String]) -> Result<(), String> {
 
         if wanted("ffmpeg-decode") {
             let out = exec(&mut players::ffmpeg_cmd(&job), play_timeout, None);
-            record(&mut emit, a, "ffmpeg-decode", out.map(|o| players::ffmpeg_metrics(&o, info.fps)));
+            record(
+                &mut emit,
+                a,
+                "ffmpeg-decode",
+                out.map(|o| players::ffmpeg_metrics(&o, info.fps)),
+            );
         }
         for (name, extra) in MPV_CONFIGS.iter().filter(|(n, _)| wanted(n)) {
             let cmd = |t| players::mpv_cmd(extra, t, &job);
-            let first = startup(|| exec(&mut cmd(Test::Startup), Duration::from_secs(30), None)
-                .map(|o| players::mpv_metrics(Test::Startup, &o)));
+            let first = startup(|| {
+                exec(&mut cmd(Test::Startup), Duration::from_secs(30), None)
+                    .map(|o| players::mpv_metrics(Test::Startup, &o))
+            });
             record(&mut emit, a, name, first);
-            for (test, timeout) in [(Test::Playback, play_timeout), (Test::Seek, Duration::from_secs(90))] {
+            for (test, timeout) in [
+                (Test::Playback, play_timeout),
+                (Test::Seek, Duration::from_secs(90)),
+            ] {
                 let out = exec(&mut cmd(test), timeout, None);
-                record(&mut emit, a, name, out.map(|o| players::mpv_metrics(test, &o)));
+                record(
+                    &mut emit,
+                    a,
+                    name,
+                    out.map(|o| players::mpv_metrics(test, &o)),
+                );
             }
         }
         if wanted("vlc") {
             // VLC cannot quit after one frame, so we kill it when the frame shows.
             let first = startup(|| {
-                exec(&mut players::vlc_cmd(Test::Startup, &job), Duration::from_secs(30), Some(players::VLC_FIRST_PICTURE))
-                    .map(|o| players::vlc_metrics(Test::Startup, &o))
+                exec(
+                    &mut players::vlc_cmd(Test::Startup, &job),
+                    Duration::from_secs(30),
+                    Some(players::VLC_FIRST_PICTURE),
+                )
+                .map(|o| players::vlc_metrics(Test::Startup, &o))
             });
             record(&mut emit, a, "vlc", first);
-            let out = exec(&mut players::vlc_cmd(Test::Playback, &job), play_timeout, None);
-            record(&mut emit, a, "vlc", out.map(|o| players::vlc_metrics(Test::Playback, &o)));
+            let out = exec(
+                &mut players::vlc_cmd(Test::Playback, &job),
+                play_timeout,
+                None,
+            );
+            record(
+                &mut emit,
+                a,
+                "vlc",
+                out.map(|o| players::vlc_metrics(Test::Playback, &o)),
+            );
         }
     }
     let _ = fs::remove_file(&lua);
@@ -151,7 +184,10 @@ fn exec(
         for l in out.lines.iter().rev().take(5).rev() {
             eprintln!("    | {:7.1}s {}", l.at.as_secs_f64(), l.text);
         }
-        return Err(format!("{:?} hung, killed after {timeout:?}", cmd.get_program()));
+        return Err(format!(
+            "{:?} hung, killed after {timeout:?}",
+            cmd.get_program()
+        ));
     }
     Ok(out)
 }

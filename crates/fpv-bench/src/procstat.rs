@@ -34,6 +34,17 @@ pub fn peak_rss_kb(status: &str) -> Option<u64> {
         .ok()
 }
 
+/// First number of `/proc/loadavg`: how many tasks wanted a CPU, averaged
+/// over the last minute. Near 0 = idle machine. Above ~1 on a small laptop
+/// means something else is competing and timings cannot be trusted.
+pub fn load_1m(loadavg: &str) -> Option<f64> {
+    loadavg.split_whitespace().next()?.parse().ok()
+}
+
+pub fn system_load_1m() -> Option<f64> {
+    load_1m(&std::fs::read_to_string("/proc/loadavg").ok()?)
+}
+
 /// Returns `None` once the process is gone.
 pub fn sample(pid: u32) -> Option<Sample> {
     let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
@@ -58,6 +69,12 @@ mod tests {
     fn peak_rss_reads_high_water_mark() {
         let status = "Name:\tmpv\nVmPeak:\t  999 kB\nVmHWM:\t  123456 kB\nVmRSS:\t 1 kB\n";
         assert_eq!(peak_rss_kb(status), Some(123456));
+    }
+
+    #[test]
+    fn load_reads_one_minute_average() {
+        assert_eq!(load_1m("0.42 1.10 2.00 3/900 12345\n"), Some(0.42));
+        assert_eq!(load_1m(""), None);
     }
 
     #[test]

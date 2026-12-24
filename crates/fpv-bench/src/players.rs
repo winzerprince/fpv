@@ -217,6 +217,51 @@ pub fn ffmpeg_metrics(out: &Output, clip_fps: f64) -> Metrics {
     m
 }
 
+// ---------------------------------------------------------------- fpv
+
+/// fpv's own decode path with no window: `fpv decode-bench`. Comparable to
+/// `ffmpeg_cmd`, so we can see what our glue around FFmpeg costs.
+pub fn fpv_decode_cmd(fpv: &Path, test: Test, job: &Job) -> Command {
+    let mut c = Command::new(fpv);
+    c.arg("decode-bench").arg(job.clip);
+    match test {
+        // Zero seconds: stop right after the first picture.
+        Test::Startup => c.args(["--seconds", "0"]),
+        _ => c
+            .args(["--start", &job.start_s.to_string()])
+            .args(["--seconds", &job.length_s.to_string()]),
+    };
+    c
+}
+
+pub fn fpv_decode_metrics(test: Test, out: &Output, clip_fps: f64) -> Metrics {
+    let mark = |event: &str| {
+        out.lines.iter().find_map(|l| {
+            markers::parse(&l.text)
+                .filter(|m| m.event == event)
+                .map(|m| (l.at, m))
+        })
+    };
+    let mut m = Metrics::new();
+    if test == Test::Startup {
+        if let Some(open) = mark("opened").and_then(|(_, o)| o.num("ms")) {
+            m.push(("open_ms", open));
+        }
+        if let Some((at, _)) = mark("first_decoded") {
+            m.push(("first_decoded_ms", ms(at)));
+        }
+        return m;
+    }
+    if let Some(frames) = mark("decoded").and_then(|(_, d)| d.num("frames")) {
+        // Same formula as for ffmpeg: frames over the whole process lifetime.
+        let fps = frames / out.wall.as_secs_f64();
+        m.push(("decode_fps", fps));
+        m.push(("decode_speed_x", fps / clip_fps));
+    }
+    resource_metrics(out, &mut m);
+    m
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -328,6 +373,28 @@ mod tests {
             (3, "video:5kB audio:0kB"),
         ]);
         let m = ffmpeg_metrics(&out, 60.0);
+        assert_eq!(get(&m, "decode_fps"), Some(30.0));
+        assert_eq!(get(&m, "decode_speed_x"), Some(0.5));
+    }
+
+    #[test]
+    fn fpv_decode_startup_reports_open_and_first_picture() {
+        let out = output(&[
+            (
+                9,
+                "FPVBENCH opened ms=6.5 codec=av1 decoder=libdav1d size=3840x2160",
+            ),
+            (140, "FPVBENCH first_decoded"),
+        ]);
+        let m = fpv_decode_metrics(Test::Startup, &out, 24.0);
+        assert_eq!(get(&m, "open_ms"), Some(6.5));
+        assert_eq!(get(&m, "first_decoded_ms"), Some(140.0));
+    }
+
+    #[test]
+    fn fpv_decode_speed_uses_same_formula_as_ffmpeg() {
+        let out = output(&[(9000, "FPVBENCH decoded frames=300 secs=9.000 fps=33.3")]);
+        let m = fpv_decode_metrics(Test::Playback, &out, 60.0);
         assert_eq!(get(&m, "decode_fps"), Some(30.0));
         assert_eq!(get(&m, "decode_speed_x"), Some(0.5));
     }

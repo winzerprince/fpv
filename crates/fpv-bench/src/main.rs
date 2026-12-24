@@ -1,6 +1,6 @@
 use fpv_bench::players::{self, Job, Metrics, Test};
 use fpv_bench::report::{self, Row, CLIP_INFO};
-use fpv_bench::{manifest, probe, runner, stats};
+use fpv_bench::{manifest, probe, procstat, runner, stats};
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
@@ -15,7 +15,7 @@ fpv-bench: measure video players on your own clips
 
 --clips   text file, one `alias<TAB>path` per line (see bench/clips.example.tsv)
 --length  seconds of playback per test (default 15)
---only    run just these players: mpv-default, mpv-hwdec, mpv-fast, vlc, ffmpeg-decode
+--only    run just these players: mpv-default, mpv-hwdec, mpv-fast, vlc, ffmpeg-decode, fpv-decode
 
 Windows will open while it runs. Leave the machine alone for clean numbers.";
 
@@ -26,6 +26,8 @@ const MPV_CONFIGS: &[(&str, &[&str])] = &[
     ("mpv-fast", &["--hwdec=auto", "--profile=fast"]),
 ];
 const STARTUP_RUNS: usize = 3;
+/// One-minute load average above which we warn that results are unreliable.
+const BUSY_LOAD: f64 = 1.5;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -67,6 +69,12 @@ fn run(args: &[String]) -> Result<(), String> {
     let lua: PathBuf = std::env::temp_dir().join(format!("fpv_probe_{}.lua", std::process::id()));
     fs::write(&lua, include_str!("mpv_probe.lua")).map_err(|e| e.to_string())?;
 
+    // The fpv binary built next to this one (same target directory).
+    let fpv: PathBuf = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("fpv")))
+        .unwrap_or_default();
+
     let mut csv = fs::File::create(out_path).map_err(|e| format!("{out_path}: {e}"))?;
     writeln!(csv, "{}", report::HEADER).map_err(|e| e.to_string())?;
     // Write each number as soon as we have it: a crash late in a long run
@@ -104,6 +112,15 @@ fn run(args: &[String]) -> Result<(), String> {
             format!("{:.0}", info.duration_s),
         );
 
+        // Other programs competing for the CPU ruin timings. Record the load
+        // so a reader of the results can tell a clean run from a noisy one.
+        if let Some(load) = procstat::system_load_1m() {
+            emit(a, CLIP_INFO, "load_1m", format!("{load:.2}"));
+            if load > BUSY_LOAD {
+                eprintln!("  WARNING: machine is busy (load {load:.2}); numbers will be off");
+            }
+        }
+
         let job = Job {
             clip: &clip.path,
             // Start 40% in: past intros, and far enough that nothing is cached
@@ -121,6 +138,23 @@ fn run(args: &[String]) -> Result<(), String> {
                 a,
                 "ffmpeg-decode",
                 out.map(|o| players::ffmpeg_metrics(&o, info.fps)),
+            );
+        }
+        if wanted("fpv-decode") && fpv.exists() {
+            let cmd = |t| players::fpv_decode_cmd(&fpv, t, &job);
+            let first = exec(&mut cmd(Test::Startup), Duration::from_secs(30), None);
+            record(
+                &mut emit,
+                a,
+                "fpv-decode",
+                first.map(|o| players::fpv_decode_metrics(Test::Startup, &o, info.fps)),
+            );
+            let out = exec(&mut cmd(Test::Playback), play_timeout, None);
+            record(
+                &mut emit,
+                a,
+                "fpv-decode",
+                out.map(|o| players::fpv_decode_metrics(Test::Playback, &o, info.fps)),
             );
         }
         for (name, extra) in MPV_CONFIGS.iter().filter(|(n, _)| wanted(n)) {

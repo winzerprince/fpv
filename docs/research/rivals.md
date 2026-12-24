@@ -107,6 +107,11 @@ fpv has to win clearly on startup, seeking and folder browsing, and match
 
 ## How far to trust this
 
+- **System load was not recorded for this run.** Later we saw this machine
+  swing 3–5x in decode speed when other programs were busy. The harness now
+  records load before every clip and warns; this report should be re-run on
+  an idle machine before its absolute numbers are relied on. Comparisons
+  *within* one clip were taken minutes apart and are more trustworthy.
 - One run per test, 15 seconds each, on a desktop that was otherwise idle but
   not isolated. Treat differences under ~20% as noise.
 - Windowed playback on a 1366x768 screen, so 4K is scaled down. Fullscreen may differ.

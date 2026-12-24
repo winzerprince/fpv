@@ -18,12 +18,13 @@
 //! anything from an older epoch is ignored. That makes rapid repeated
 //! seeks safe without any locking.
 
+use crate::osd::{self, Hit, Mode};
 use crate::say;
 use fpv_audio as audio;
 use fpv_core::clock::MediaClock;
 use fpv_core::pacing::{decide, Action};
 use fpv_decode::{AudioReader, ColorSpace, Frame, Layout, SeekTo, VideoReader};
-use fpv_present::{color::Matrix, keys, Event, Picture, Plane, Window};
+use fpv_present::{color::Matrix, keys, Event, Picture, Plane, Rect, Window};
 use std::collections::VecDeque;
 use std::sync::mpsc::{self, sync_channel, Receiver, Sender, SyncSender, TrySendError};
 use std::thread;
@@ -32,6 +33,9 @@ use std::time::{Duration, Instant};
 const QUEUE_LEN: usize = 4;
 const SMALL_STEP_S: f64 = 5.0;
 const BIG_STEP_S: f64 = 60.0;
+/// How long the controls (and the mouse cursor) stay after the last
+/// mouse movement or key press.
+const OSD_LINGER: Duration = Duration::from_millis(2500);
 /// If the audio clock stands still this long while playing, the sound
 /// system has stopped asking for samples; carry on without it.
 const AUDIO_STALL_LIMIT: Duration = Duration::from_millis(1500);
@@ -68,9 +72,11 @@ pub struct Context {
     pub volume: f32,
     /// When the user asked to change file (to report how long it took).
     pub switch_started: Option<Instant>,
-    /// Key presses to replay: (seconds after the very first picture, key
-    /// code), in time order. For tests and benchmarks; carries on across files.
-    pub script: Vec<(f64, u32)>,
+    /// Things to do by itself: (seconds after the very first picture,
+    /// action), in time order. For tests and benchmarks; carries on across files.
+    pub script: Vec<(f64, Step)>,
+    /// When the on-screen controls are shown.
+    pub osd: Mode,
     /// When the very first picture appeared.
     pub script_origin: Option<Instant>,
 }
@@ -305,8 +311,15 @@ struct Player {
     volume: f32,
     muted: bool,
     warm: Vec<(String, VideoSession)>,
-    script: Vec<(f64, u32)>,
+    script: Vec<(f64, Step)>,
     script_origin: Option<Instant>,
+    osd: Mode,
+    /// The controls stay visible until this moment (in `Mode::Auto`).
+    osd_until: Instant,
+    /// The rectangles currently handed to the window.
+    overlay: Vec<Rect>,
+    cursor_visible: bool,
+    clicks: osd::Clicks,
     /// True once the neighbours have been opened in the background.
     preloaded: bool,
     switch_started: Option<Instant>,
@@ -411,6 +424,11 @@ pub fn play(path: &str, opts: Options, ctx: &mut Context) -> Result<Outcome, Str
         warm: std::mem::take(&mut ctx.warm),
         script: std::mem::take(&mut ctx.script),
         script_origin: ctx.script_origin,
+        osd: ctx.osd,
+        osd_until: Instant::now(),
+        overlay: Vec::new(),
+        cursor_visible: true,
+        clicks: osd::Clicks::default(),
         preloaded: false,
         switch_started: ctx.switch_started.take(),
         position_s: 0.0,
@@ -442,10 +460,14 @@ impl Player {
         let outcome = self.run_loop();
         self.stats.report(self.gaps());
         // Hand the long-lived parts back for the next file.
-        ctx.window = Some(self.window);
         ctx.warm = self.warm;
         ctx.script = self.script;
         ctx.script_origin = self.script_origin;
+        ctx.osd = self.osd;
+        // Leave the window clean for the next file.
+        self.window.set_overlay(&[]);
+        self.window.set_cursor_visible(true);
+        ctx.window = Some(self.window);
         ctx.volume = self.volume;
         outcome
     }
@@ -480,15 +502,33 @@ impl Player {
                 }
             }
             // Replay scripted key presses whose time has come.
-            while let (Some(t0), Some(&(at, key))) = (self.script_origin, self.script.first()) {
+            while let (Some(t0), Some(&(at, step))) = (self.script_origin, self.script.first()) {
                 if t0.elapsed().as_secs_f64() < at {
                     break;
                 }
                 self.script.remove(0);
-                if let Some(outcome) = self.handle(Event::Key(key)) {
-                    return Ok(outcome);
+                let (w, h) = self.window.size();
+                let at_fraction = |fx: f32, fy: f32| Event::Click {
+                    x: fx * w as f32,
+                    y: fy * h as f32,
+                };
+                let events = match step {
+                    Step::Key(key) => vec![Event::Key(key)],
+                    Step::Click(fx, fy) => vec![at_fraction(fx, fy)],
+                    Step::DoubleClick => vec![at_fraction(0.5, 0.4), at_fraction(0.5, 0.4)],
+                    Step::Shot => {
+                        self.refresh_osd()?;
+                        self.save_screenshot()?;
+                        Vec::new()
+                    }
+                };
+                for event in events {
+                    if let Some(outcome) = self.handle(event) {
+                        return Ok(outcome);
+                    }
                 }
             }
+            self.refresh_osd()?;
             self.poll_audio_setup();
             self.take_decoded()?;
             self.preload_neighbours();
@@ -531,12 +571,9 @@ impl Player {
                     if let Some(asked) = self.switch_started.take() {
                         say(format_args!("FPVBENCH switch ms={:.1}", ms_since(asked)));
                     }
-                    if let Some(path) = &self.opts.screenshot {
-                        let (w, h, rgb) = self.window.screenshot();
-                        // PPM: a three-line text header, then raw RGB bytes.
-                        let mut file = format!("P6\n{w} {h}\n255\n").into_bytes();
-                        file.extend_from_slice(&rgb);
-                        std::fs::write(path, file).map_err(|e| format!("{path}: {e}"))?;
+                    // With a scripted "shot" the picture is saved then instead.
+                    if !self.script.iter().any(|(_, s)| *s == Step::Shot) {
+                        self.save_screenshot()?;
                     }
                     if self.opts.first_frame_only {
                         return Ok(Outcome::Quit);
@@ -576,6 +613,63 @@ impl Player {
                 }
             }
         }
+    }
+
+    fn save_screenshot(&mut self) -> Result<(), String> {
+        let Some(path) = &self.opts.screenshot else {
+            return Ok(());
+        };
+        let (w, h, rgb) = self.window.screenshot();
+        // PPM: a three-line text header, then raw RGB bytes.
+        let mut file = format!("P6\n{w} {h}\n255\n").into_bytes();
+        file.extend_from_slice(&rgb);
+        std::fs::write(path, file).map_err(|e| format!("{path}: {e}"))
+    }
+
+    fn osd_view(&self) -> osd::View {
+        osd::View {
+            position_s: self.position_s,
+            duration_s: self.duration_s,
+            paused: self.paused,
+            volume: self.volume,
+            muted: self.muted,
+        }
+    }
+
+    fn osd_visible(&self) -> bool {
+        match self.osd {
+            Mode::Always => true,
+            Mode::Off => false,
+            // While paused the controls stay: nothing else shows the state.
+            Mode::Auto => self.paused || Instant::now() < self.osd_until,
+        }
+    }
+
+    /// Bring the controls on screen in line with the player's state.
+    /// Cheap: the rectangle list is rebuilt, but the window is only
+    /// touched when the list actually changed.
+    fn refresh_osd(&mut self) -> Result<(), String> {
+        let rects = if self.osd_visible() {
+            osd::draw(self.window.size(), &self.osd_view())
+        } else {
+            Vec::new()
+        };
+        if rects != self.overlay {
+            self.window.set_overlay(&rects);
+            self.overlay = rects;
+            // While playing, the next picture carries the new controls
+            // within a frame. Otherwise nothing would redraw, so do it now.
+            if self.paused || self.queue.is_empty() {
+                self.window.redraw().map_err(|e| e.to_string())?;
+            }
+        }
+        // The cursor hides together with the controls, like in other players.
+        let cursor = self.paused || Instant::now() < self.osd_until;
+        if cursor != self.cursor_visible {
+            self.cursor_visible = cursor;
+            self.window.set_cursor_visible(cursor);
+        }
+        Ok(())
     }
 
     /// Dropping late pictures only helps when newer ones are waiting. If
@@ -726,11 +820,23 @@ impl Player {
 
     /// React to a key or window event. `Some` means stop playing this file.
     fn handle(&mut self, event: Event) -> Option<Outcome> {
-        let Event::Key(key) = event else {
-            return Some(Outcome::Quit); // Event::Close
+        // Any sign of life from the user brings the controls back.
+        self.osd_until = Instant::now() + OSD_LINGER;
+        let key = match event {
+            Event::Close => return Some(Outcome::Quit),
+            Event::PointerMove { .. } => return None,
+            Event::Click { x, y } => {
+                self.click(x, y);
+                return None;
+            }
+            Event::Key(key) => key,
         };
         match key {
-            keys::Q | keys::ESC => return Some(Outcome::Quit),
+            keys::Q => return Some(Outcome::Quit),
+            // Esc leaves fullscreen first, like other players; then quits.
+            keys::ESC if self.window.is_fullscreen() => self.window.toggle_fullscreen(),
+            keys::ESC => return Some(Outcome::Quit),
+            keys::O => self.osd = self.osd.next(),
             keys::N | keys::PAGE_DOWN => return Some(Outcome::Next),
             keys::P | keys::PAGE_UP => return Some(Outcome::Previous),
             keys::F => self.window.toggle_fullscreen(),
@@ -751,6 +857,32 @@ impl Player {
         None
     }
 
+    fn click(&mut self, x: f32, y: f32) {
+        let on_controls = if self.overlay.is_empty() {
+            None
+        } else {
+            osd::hit(self.window.size(), &self.osd_view(), x, y)
+        };
+        match on_controls {
+            Some(Hit::PlayPause) => self.set_paused(!self.paused),
+            Some(Hit::Seek(fraction)) => {
+                self.seek_to(fraction * self.duration_s, SeekTo::Before);
+            }
+            Some(Hit::Volume(level)) => {
+                self.volume = level;
+                self.muted = false;
+                self.apply_volume();
+            }
+            // On the video itself: a double click toggles fullscreen.
+            None => {
+                let now = self.t0.elapsed().as_secs_f64();
+                if self.clicks.is_double(now, x, y) {
+                    self.window.toggle_fullscreen();
+                }
+            }
+        }
+    }
+
     fn set_paused(&mut self, paused: bool) {
         self.paused = paused;
         self.clock_seen.1 = Instant::now();
@@ -763,7 +895,18 @@ impl Player {
     }
 
     fn seek_by(&mut self, delta_s: f64) {
-        let mut target = (self.position_s + delta_s).max(0.0);
+        // Going forward, land on the first keyframe after the target, or a
+        // short hop could fall back onto the keyframe we already passed.
+        let to = if delta_s > 0.0 {
+            SeekTo::After
+        } else {
+            SeekTo::Before
+        };
+        self.seek_to(self.position_s + delta_s, to);
+    }
+
+    fn seek_to(&mut self, target_s: f64, to: SeekTo) {
+        let mut target = target_s.max(0.0);
         if self.duration_s > 0.0 {
             target = target.min(self.duration_s);
         }
@@ -774,13 +917,6 @@ impl Player {
         self.queue.clear();
         self.video_ended = false;
         self.awaiting_first = true;
-        // Going forward, land on the first keyframe after the target, or a
-        // short hop could fall back onto the keyframe we already passed.
-        let to = if delta_s > 0.0 {
-            SeekTo::After
-        } else {
-            SeekTo::Before
-        };
         let _ = self.video_cmds.send(VideoCmd::Seek {
             target,
             to,
@@ -906,29 +1042,52 @@ impl Stats {
     }
 }
 
-/// Parse `--script "1.5:right 3:space 6:q"` into (seconds, key code) pairs
-/// sorted by time.
-pub fn parse_script(text: &str) -> Result<Vec<(f64, u32)>, String> {
+/// One scripted action (`--script`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Step {
+    Key(u32),
+    /// Left click at this fraction of the window's width and height.
+    Click(f32, f32),
+    /// Two quick clicks in the middle of the picture.
+    DoubleClick,
+    /// Save a screenshot to the `--screenshot` path.
+    Shot,
+}
+
+/// Parse `--script "1.5:right 3:space 6:q"` into (seconds, action) pairs
+/// sorted by time. Besides key names: `click@X,Y` (fractions of the
+/// window), `dblclick`, `shot`.
+pub fn parse_script(text: &str) -> Result<Vec<(f64, Step)>, String> {
     let mut script = Vec::new();
     for word in text.split_whitespace() {
-        let bad = || format!("bad script step {word:?}, expected SECONDS:KEY");
-        let (at, key) = word.split_once(':').ok_or_else(bad)?;
-        let key = match key {
-            "space" => keys::SPACE,
-            "left" => keys::LEFT,
-            "right" => keys::RIGHT,
-            "up" => keys::UP,
-            "down" => keys::DOWN,
-            "q" => keys::Q,
-            "f" => keys::F,
-            "m" => keys::M,
-            "n" => keys::N,
-            "p" => keys::P,
-            "9" => keys::NUM_9,
-            "0" => keys::NUM_0,
-            _ => return Err(bad()),
+        let bad = || format!("bad script step {word:?}, expected SECONDS:ACTION");
+        let (at, action) = word.split_once(':').ok_or_else(bad)?;
+        let step = match action {
+            "space" => Step::Key(keys::SPACE),
+            "left" => Step::Key(keys::LEFT),
+            "right" => Step::Key(keys::RIGHT),
+            "up" => Step::Key(keys::UP),
+            "down" => Step::Key(keys::DOWN),
+            "esc" => Step::Key(keys::ESC),
+            "q" => Step::Key(keys::Q),
+            "f" => Step::Key(keys::F),
+            "m" => Step::Key(keys::M),
+            "n" => Step::Key(keys::N),
+            "o" => Step::Key(keys::O),
+            "p" => Step::Key(keys::P),
+            "9" => Step::Key(keys::NUM_9),
+            "0" => Step::Key(keys::NUM_0),
+            "dblclick" => Step::DoubleClick,
+            "shot" => Step::Shot,
+            other => {
+                let (x, y) = other
+                    .strip_prefix("click@")
+                    .and_then(|xy| xy.split_once(','))
+                    .ok_or_else(bad)?;
+                Step::Click(x.parse().map_err(|_| bad())?, y.parse().map_err(|_| bad())?)
+            }
         };
-        script.push((at.parse::<f64>().map_err(|_| bad())?, key));
+        script.push((at.parse::<f64>().map_err(|_| bad())?, step));
     }
     script.sort_by(|a, b| a.0.total_cmp(&b.0));
     Ok(script)
@@ -943,8 +1102,26 @@ mod tests {
         let script = parse_script("3:space 1.5:right 6:q").unwrap();
         assert_eq!(
             script,
-            [(1.5, keys::RIGHT), (3.0, keys::SPACE), (6.0, keys::Q)]
+            [
+                (1.5, Step::Key(keys::RIGHT)),
+                (3.0, Step::Key(keys::SPACE)),
+                (6.0, Step::Key(keys::Q))
+            ]
         );
+    }
+
+    #[test]
+    fn script_understands_mouse_and_screenshot_steps() {
+        let script = parse_script("1:click@0.5,0.97 2:dblclick 3:shot").unwrap();
+        assert_eq!(
+            script,
+            [
+                (1.0, Step::Click(0.5, 0.97)),
+                (2.0, Step::DoubleClick),
+                (3.0, Step::Shot)
+            ]
+        );
+        assert!(parse_script("1:click@half,0").is_err());
     }
 
     #[test]

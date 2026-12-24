@@ -1,3 +1,4 @@
+mod osd;
 mod play;
 mod playlist;
 
@@ -20,7 +21,16 @@ Keys
   down up      back / forward 1 minute
   9 0          volume down / up        m  mute
   n p          next / previous file    (PageDown / PageUp too)
-  f            fullscreen              q  quit (Esc too)
+  f            fullscreen              q  quit
+  Esc          leave fullscreen, or quit
+  o            on-screen controls: auto -> always -> off
+
+Mouse
+  double click         fullscreen on / off
+  move                 show the controls bar (it hides again by itself)
+  click the bar        play / pause button, seek bar, volume bar
+
+  --osd auto|always|off  how the controls bar starts (default auto)
 
 Open one file and n / p walk through the other videos in its folder.
 Neighbouring files are opened in the background so switching is instant
@@ -34,7 +44,8 @@ Developer options
   --debug                print internal state twice a second
   --script '2:right 4:space 6:q'
                          press keys by themselves, at seconds after start
-                         (space left right up down q f m n p 9 0)
+                         (space left right up down esc q f m n o p 9 0,
+                         click@X,Y dblclick shot)
   fpv decode-bench FILE [--start SECONDS] [--seconds N]
                          decode only, no window; prints timing markers";
 
@@ -49,6 +60,7 @@ const WITH_VALUE: &[&str] = &[
     "--volume",
     "--seconds",
     "--script",
+    "--osd",
 ];
 
 fn main() -> ExitCode {
@@ -123,6 +135,13 @@ fn play_all(args: &[String]) -> Result<(), String> {
             None => Vec::new(),
         },
         script_origin: None,
+        osd: match args.iter().position(|a| a == "--osd") {
+            Some(i) => args
+                .get(i + 1)
+                .and_then(|v| osd::Mode::parse(v))
+                .ok_or("--osd needs one of: auto, always, off")?,
+            None => osd::Mode::Auto,
+        },
     };
     let mut first = true;
     loop {

@@ -12,6 +12,19 @@ mod window;
 
 pub use window::{keys, Event, Window};
 
+/// A filled rectangle drawn on top of the video, in window pixels with the
+/// origin at the top-left corner. Everything in the on-screen controls
+/// (bars, icons, even the digits) is made of these.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Rect {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// Red, green, blue, opacity; each 0.0 to 1.0.
+    pub color: [f32; 4],
+}
+
 /// One plane of a picture: a grid of bytes. `stride` is the number of bytes
 /// from the start of one row to the start of the next, which may be more
 /// than `width` (decoders pad rows for speed).

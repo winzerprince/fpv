@@ -11,7 +11,7 @@ publish = false
 # Talk to the Wayland compositor (the program that owns the screen).
 wayland-client = "0.31"
 wayland-backend = { version = "0.3", features = ["client_system"] }
-wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+wayland-protocols = { version = "0.32", features = ["client", "unstable", "staging"] }
 # Glue between a Wayland surface and the GPU driver.
 wayland-egl = "0.32"
 khronos-egl = { version = "6", features = ["dynamic"] }

@@ -2,7 +2,7 @@
 #![allow(unsafe_code)] // OpenGL is a C API; every call into it is `unsafe`.
 
 use crate::color::{letterbox, yuv_to_rgb};
-use crate::{Error, Picture};
+use crate::{Error, Picture, Rect};
 use glow::HasContext;
 
 // A single triangle big enough to cover the screen, built from the vertex
@@ -30,6 +30,25 @@ void main() {
     color = vec4(to_rgb * (yuv - offset), 1.0);
 }";
 
+// The overlay (on-screen controls): plain coloured triangles. Positions come
+// in window pixels and are converted to GL's -1..1 space here.
+const OVERLAY_VERTEX: &str = "#version 300 es
+layout(location = 0) in vec2 position;
+layout(location = 1) in vec4 color_in;
+uniform vec2 window;
+out vec4 tint;
+void main() {
+    tint = color_in;
+    vec2 p = position / window * 2.0 - 1.0;
+    gl_Position = vec4(p.x, -p.y, 0.0, 1.0); // pixel rows grow downward
+}";
+
+const OVERLAY_FRAGMENT: &str = "#version 300 es
+precision mediump float;
+in vec4 tint;
+out vec4 color;
+void main() { color = tint; }";
+
 pub struct Renderer {
     gl: glow::Context,
     program: glow::Program,
@@ -39,6 +58,44 @@ pub struct Renderer {
     sizes: [(u32, u32); 3],
     video: (u32, u32),
     has_picture: bool,
+    video_vao: glow::VertexArray,
+    overlay_program: glow::Program,
+    overlay_vao: glow::VertexArray,
+    overlay_buffer: glow::Buffer,
+    /// Number of vertices currently in `overlay_buffer`.
+    overlay_vertices: i32,
+}
+
+/// Compile two shader sources into one linked program.
+///
+/// # Safety
+/// A GL context must be current.
+unsafe fn build_program(
+    gl: &glow::Context,
+    vertex: &str,
+    fragment: &str,
+) -> Result<glow::Program, Error> {
+    let program = gl.create_program().map_err(Error)?;
+    for (kind, source) in [
+        (glow::VERTEX_SHADER, vertex),
+        (glow::FRAGMENT_SHADER, fragment),
+    ] {
+        let shader = gl.create_shader(kind).map_err(Error)?;
+        gl.shader_source(shader, source);
+        gl.compile_shader(shader);
+        if !gl.get_shader_compile_status(shader) {
+            return Err(Error(format!("shader: {}", gl.get_shader_info_log(shader))));
+        }
+        gl.attach_shader(program, shader);
+    }
+    gl.link_program(program);
+    if !gl.get_program_link_status(program) {
+        return Err(Error(format!(
+            "shader link: {}",
+            gl.get_program_info_log(program)
+        )));
+    }
+    Ok(program)
 }
 
 impl Renderer {
@@ -46,30 +103,11 @@ impl Renderer {
     /// A GL ES 3 context must be current on this thread, and stay current
     /// whenever any method of the returned value is called.
     pub unsafe fn new(gl: glow::Context) -> Result<Self, Error> {
-        let program = gl.create_program().map_err(Error)?;
-        for (kind, source) in [
-            (glow::VERTEX_SHADER, VERTEX),
-            (glow::FRAGMENT_SHADER, FRAGMENT),
-        ] {
-            let shader = gl.create_shader(kind).map_err(Error)?;
-            gl.shader_source(shader, source);
-            gl.compile_shader(shader);
-            if !gl.get_shader_compile_status(shader) {
-                return Err(Error(format!("shader: {}", gl.get_shader_info_log(shader))));
-            }
-            gl.attach_shader(program, shader);
-        }
-        gl.link_program(program);
-        if !gl.get_program_link_status(program) {
-            return Err(Error(format!(
-                "shader link: {}",
-                gl.get_program_info_log(program)
-            )));
-        }
+        let program = build_program(&gl, VERTEX, FRAGMENT)?;
         gl.use_program(Some(program));
 
-        let vao = gl.create_vertex_array().map_err(Error)?;
-        gl.bind_vertex_array(Some(vao));
+        let video_vao = gl.create_vertex_array().map_err(Error)?;
+        gl.bind_vertex_array(Some(video_vao));
 
         let mut textures = Vec::new();
         for (unit, name) in ["tex_y", "tex_u", "tex_v"].into_iter().enumerate() {
@@ -90,6 +128,18 @@ impl Renderer {
         }
         // Rows of our planes are not padded to 4 bytes.
         gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1);
+
+        // Overlay: one buffer of vertices, each 2 position + 4 colour floats.
+        let overlay_program = build_program(&gl, OVERLAY_VERTEX, OVERLAY_FRAGMENT)?;
+        let overlay_vao = gl.create_vertex_array().map_err(Error)?;
+        let overlay_buffer = gl.create_buffer().map_err(Error)?;
+        gl.bind_vertex_array(Some(overlay_vao));
+        gl.bind_buffer(glow::ARRAY_BUFFER, Some(overlay_buffer));
+        let stride = 6 * 4;
+        gl.enable_vertex_attrib_array(0);
+        gl.vertex_attrib_pointer_f32(0, 2, glow::FLOAT, false, stride, 0);
+        gl.enable_vertex_attrib_array(1);
+        gl.vertex_attrib_pointer_f32(1, 4, glow::FLOAT, false, stride, 2 * 4);
         Ok(Self {
             gl,
             program,
@@ -97,6 +147,11 @@ impl Renderer {
             sizes: [(0, 0); 3],
             video: (1, 1),
             has_picture: false,
+            video_vao,
+            overlay_program,
+            overlay_vao,
+            overlay_buffer,
+            overlay_vertices: 0,
         })
     }
 
@@ -140,8 +195,9 @@ impl Renderer {
             }
         }
         let (matrix, offset) = yuv_to_rgb(picture.matrix, picture.full_range);
-        // SAFETY: context is current; uniforms belong to the bound program.
+        // SAFETY: context is current; uniforms belong to the program bound here.
         unsafe {
+            gl.use_program(Some(self.program));
             let loc = gl.get_uniform_location(self.program, "to_rgb");
             gl.uniform_matrix_3_f32_slice(loc.as_ref(), false, &matrix);
             let loc = gl.get_uniform_location(self.program, "offset");
@@ -149,6 +205,28 @@ impl Renderer {
         }
         self.video = (picture.planes[0].width, picture.planes[0].height);
         self.has_picture = true;
+    }
+
+    /// Replace the rectangles drawn over the video (empty = none).
+    pub fn set_overlay(&mut self, rects: &[Rect]) {
+        // Two triangles per rectangle; position then colour per vertex.
+        let mut bytes = Vec::with_capacity(rects.len() * 6 * 6 * 4);
+        for r in rects {
+            let (x0, y0, x1, y1) = (r.x, r.y, r.x + r.w, r.y + r.h);
+            for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y0), (x1, y1), (x0, y1)] {
+                for value in [x, y, r.color[0], r.color[1], r.color[2], r.color[3]] {
+                    bytes.extend_from_slice(&value.to_ne_bytes());
+                }
+            }
+        }
+        self.overlay_vertices = (rects.len() * 6) as i32;
+        // SAFETY: context is current; `bytes` outlives the call.
+        unsafe {
+            self.gl
+                .bind_buffer(glow::ARRAY_BUFFER, Some(self.overlay_buffer));
+            self.gl
+                .buffer_data_u8_slice(glow::ARRAY_BUFFER, &bytes, glow::DYNAMIC_DRAW);
+        }
     }
 
     /// Read back what was just drawn, as RGBA rows from the BOTTOM up
@@ -183,7 +261,21 @@ impl Renderer {
             if self.has_picture {
                 let (x, y, w, h) = letterbox(window, self.video);
                 gl.viewport(x, y, w, h);
+                gl.use_program(Some(self.program));
+                gl.bind_vertex_array(Some(self.video_vao));
                 gl.draw_arrays(glow::TRIANGLES, 0, 3);
+            }
+            if self.overlay_vertices > 0 {
+                gl.viewport(0, 0, window.0, window.1);
+                gl.use_program(Some(self.overlay_program));
+                let location = gl.get_uniform_location(self.overlay_program, "window");
+                gl.uniform_2_f32(location.as_ref(), window.0 as f32, window.1 as f32);
+                gl.bind_vertex_array(Some(self.overlay_vao));
+                // Blend so half-transparent rectangles let the video show through.
+                gl.enable(glow::BLEND);
+                gl.blend_func(glow::SRC_ALPHA, glow::ONE_MINUS_SRC_ALPHA);
+                gl.draw_arrays(glow::TRIANGLES, 0, self.overlay_vertices);
+                gl.disable(glow::BLEND);
             }
         }
     }

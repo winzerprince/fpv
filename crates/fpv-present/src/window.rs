@@ -8,14 +8,19 @@
 #![allow(unsafe_code)] // EGL setup passes raw pointers between C libraries.
 
 use crate::gl::Renderer;
-use crate::{err, Error, Picture};
+use crate::{err, Error, Picture, Rect};
 use khronos_egl as egl;
 use wayland_client::globals::{registry_queue_init, GlobalListContents};
 use wayland_client::protocol::{
-    wl_compositor::WlCompositor, wl_keyboard, wl_registry, wl_seat, wl_surface::WlSurface,
+    wl_compositor::WlCompositor, wl_keyboard, wl_pointer, wl_registry, wl_seat,
+    wl_surface::WlSurface,
 };
 use wayland_client::{delegate_noop, Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum};
 use wayland_egl::WlEglSurface;
+use wayland_protocols::wp::cursor_shape::v1::client::{
+    wp_cursor_shape_device_v1::{Shape, WpCursorShapeDeviceV1},
+    wp_cursor_shape_manager_v1::WpCursorShapeManagerV1,
+};
 use wayland_protocols::xdg::decoration::zv1::client::{
     zxdg_decoration_manager_v1::ZxdgDecorationManagerV1,
     zxdg_toplevel_decoration_v1::{Mode, ZxdgToplevelDecorationV1},
@@ -30,6 +35,11 @@ pub enum Event {
     /// A key went down. The number is the Linux key code (position on the
     /// keyboard, independent of layout): see `keys`.
     Key(u32),
+    /// The mouse moved over the window; position in window pixels from
+    /// the top-left corner.
+    PointerMove { x: f32, y: f32 },
+    /// The left mouse button went down at this position.
+    Click { x: f32, y: f32 },
 }
 
 /// Linux key codes we care about (from `linux/input-event-codes.h`).
@@ -38,6 +48,7 @@ pub mod keys {
     pub const NUM_9: u32 = 10;
     pub const NUM_0: u32 = 11;
     pub const Q: u32 = 16;
+    pub const O: u32 = 24;
     pub const P: u32 = 25;
     pub const F: u32 = 33;
     pub const N: u32 = 49;
@@ -61,6 +72,14 @@ struct State {
     new_size: Option<(i32, i32)>,
     events: Vec<Event>,
     keyboard: Option<wl_keyboard::WlKeyboard>,
+    pointer: Option<wl_pointer::WlPointer>,
+    pointer_at: (f32, f32),
+    /// Serial of the latest "pointer entered our window" event; the
+    /// compositor wants it back when we change the cursor.
+    enter_serial: Option<u32>,
+    cursor_shapes: Option<WpCursorShapeManagerV1>,
+    cursor_device: Option<WpCursorShapeDeviceV1>,
+    cursor_hidden: bool,
 }
 
 pub struct Window {
@@ -111,7 +130,12 @@ impl Window {
         // An empty commit says "role is set up, tell me what size you want".
         surface.commit();
 
-        let mut state = State::default();
+        let mut state = State {
+            // Optional protocol that lets us ask for "the normal arrow"
+            // instead of shipping cursor images.
+            cursor_shapes: globals.bind(&qh, 1..=1, ()).ok(),
+            ..State::default()
+        };
         while !state.configured {
             queue
                 .blocking_dispatch(&mut state)
@@ -261,6 +285,31 @@ impl Window {
         self.toplevel.set_title(title.to_string());
     }
 
+    /// Replace the rectangles drawn over the video (the on-screen
+    /// controls). Takes effect at the next `show` or `redraw`.
+    pub fn set_overlay(&mut self, rects: &[Rect]) {
+        self.renderer.set_overlay(rects);
+    }
+
+    /// Window size in pixels.
+    pub fn size(&self) -> (i32, i32) {
+        self.size
+    }
+
+    pub fn is_fullscreen(&self) -> bool {
+        self.fullscreen
+    }
+
+    /// Show or hide the mouse cursor while it is over the window. Hiding
+    /// needs the compositor's cursor-shape support to bring it back, so
+    /// without that the cursor simply stays visible.
+    pub fn set_cursor_visible(&mut self, visible: bool) {
+        if self.state.cursor_device.is_some() {
+            self.state.cursor_hidden = !visible;
+            self.state.apply_cursor();
+        }
+    }
+
     pub fn toggle_fullscreen(&mut self) {
         self.fullscreen = !self.fullscreen;
         if self.fullscreen {
@@ -294,6 +343,22 @@ fn initial_size(video: (u32, u32)) -> (i32, i32) {
         h /= 2;
     }
     (w, h)
+}
+
+impl State {
+    fn apply_cursor(&self) {
+        let (Some(pointer), Some(device), Some(serial)) =
+            (&self.pointer, &self.cursor_device, self.enter_serial)
+        else {
+            return;
+        };
+        if self.cursor_hidden {
+            // A cursor with no image is an invisible cursor.
+            pointer.set_cursor(serial, None, 0, 0);
+        } else {
+            device.set_shape(serial, Shape::Default);
+        }
+    }
 }
 
 // ---- Wayland event handlers: copy what the compositor says into `State`.
@@ -381,6 +446,14 @@ impl Dispatch<wl_seat::WlSeat, ()> for State {
             if caps.contains(wl_seat::Capability::Keyboard) && state.keyboard.is_none() {
                 state.keyboard = Some(seat.get_keyboard(qh, ()));
             }
+            if caps.contains(wl_seat::Capability::Pointer) && state.pointer.is_none() {
+                let pointer = seat.get_pointer(qh, ());
+                state.cursor_device = state
+                    .cursor_shapes
+                    .as_ref()
+                    .map(|shapes| shapes.get_pointer(&pointer, qh, ()));
+                state.pointer = Some(pointer);
+            }
         }
     }
 }
@@ -405,8 +478,60 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for State {
     }
 }
 
+/// Linux button code of the left mouse button.
+const BUTTON_LEFT: u32 = 0x110;
+
+impl Dispatch<wl_pointer::WlPointer, ()> for State {
+    fn event(
+        state: &mut Self,
+        _: &wl_pointer::WlPointer,
+        event: wl_pointer::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        match event {
+            wl_pointer::Event::Enter {
+                serial,
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                state.enter_serial = Some(serial);
+                state.pointer_at = (surface_x as f32, surface_y as f32);
+                // Each time the pointer comes in we must say which cursor to show.
+                state.apply_cursor();
+            }
+            wl_pointer::Event::Motion {
+                surface_x,
+                surface_y,
+                ..
+            } => {
+                state.pointer_at = (surface_x as f32, surface_y as f32);
+                let (x, y) = state.pointer_at;
+                // Many motions can arrive between two pumps; keep the last.
+                if let Some(Event::PointerMove { .. }) = state.events.last() {
+                    state.events.pop();
+                }
+                state.events.push(Event::PointerMove { x, y });
+            }
+            wl_pointer::Event::Button {
+                button: BUTTON_LEFT,
+                state: WEnum::Value(wl_pointer::ButtonState::Pressed),
+                ..
+            } => {
+                let (x, y) = state.pointer_at;
+                state.events.push(Event::Click { x, y });
+            }
+            _ => {}
+        }
+    }
+}
+
 // Objects whose events we do not need.
 delegate_noop!(State: WlCompositor);
 delegate_noop!(State: ignore WlSurface);
 delegate_noop!(State: ZxdgDecorationManagerV1);
 delegate_noop!(State: ignore ZxdgToplevelDecorationV1);
+delegate_noop!(State: WpCursorShapeManagerV1);
+delegate_noop!(State: WpCursorShapeDeviceV1);

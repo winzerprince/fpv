@@ -1,0 +1,40 @@
+name: release
+
+# Pushing a tag like v0.1.0 builds the optimized binary and attaches it to a
+# GitHub release. This is the "heavy build" that we keep off laptops.
+#
+# fpv links to the system's FFmpeg, PipeWire and Wayland libraries, so a
+# binary only runs on a system with the same library versions. We build
+# inside a Fedora container to match the Fedora machines fpv is used on.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  fedora:
+    runs-on: ubuntu-latest
+    container: fedora:43
+    steps:
+      - run: >
+          dnf install -y --setopt=install_weak_deps=False
+          rust cargo clang pkgconf-pkg-config gh tar gzip
+          ffmpeg-free ffmpeg-free-devel pipewire-devel wayland-devel
+      - uses: actions/checkout@v4
+      - run: cargo test --workspace --release
+      - run: cargo build --release -p fpv
+      - name: Package
+        run: |
+          dir=fpv-${GITHUB_REF_NAME}-x86_64-fedora43
+          mkdir "$dir"
+          cp target/release/fpv packaging/fpv.desktop packaging/install.sh README.md "$dir/"
+          strip "$dir/fpv"
+          tar czf "$dir.tar.gz" "$dir"
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" fpv-*.tar.gz
+          --repo "$GITHUB_REPOSITORY" --title "fpv $GITHUB_REF_NAME" --generate-notes

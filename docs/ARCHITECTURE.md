@@ -7,36 +7,49 @@ Living document. Update it in the same pull request that changes the system.
 ```
 fpv/
 ├── crates/
-│   ├── fpv-bench/     measuring tool (see how-it-works/bench.md)
-│   ├── fpv-core/      pure logic: frame pacing (when to show / wait / drop)
-│   ├── fpv-decode/    file → decoded pictures (see how-it-works/decode.md)
-│   ├── fpv-present/   pictures → Wayland window via OpenGL ES (see how-it-works/present.md)
-│   └── fpv/           the program: `fpv FILE` plays (picture only), `fpv decode-bench`
+│   ├── fpv-core/      pure logic: clocks and frame pacing. No I/O, all unit-tested
+│   ├── fpv-decode/    file → decoded pictures and sound (FFmpeg underneath)
+│   ├── fpv-audio/     sound → PipeWire, and the audio clock
+│   ├── fpv-present/   pictures → Wayland window via OpenGL ES
+│   ├── fpv/           the program: threads, controls, playlist
+│   └── fpv-bench/     measuring tool for fpv and its rivals
+├── packaging/         desktop entry and per-user install script
 ├── bench/             clip list template; private lists and results stay local
 ├── docs/
-└── .github/workflows/ CI: format, lint, test
+└── .github/workflows/ ci.yml (format, lint, test), release.yml (tagged builds)
 ```
 
-### How a picture travels today
+### Threads and data flow
 
 ```mermaid
 flowchart LR
-    subgraph decode thread
-      file[(file)] --> reader[fpv-decode<br/>VideoReader]
+    file[(file)]
+    subgraph video thread
+      vr[VideoReader]
     end
-    reader -- "queue, max 4 pictures" --> pacer
+    subgraph audio thread
+      ar[AudioReader]
+    end
+    subgraph PipeWire real-time thread
+      cb[callback]
+    end
     subgraph main thread
-      pacer[fpv-core Pacer<br/>show / wait / drop] --> win[fpv-present Window<br/>upload 3 planes, draw, present]
+      pace[pacing<br/>show / wait / drop] --> win[Window<br/>upload, draw, present]
+      keys[keys] --> pace
     end
+    file --> vr -- "queue, max 4 pictures" --> pace
+    file --> ar -- "ring buffer, 1 s" --> cb --> spk([speakers])
+    cb -. audio clock .-> pace
     win --> comp([compositor → screen])
+    keys -. "seek (epoch + 1)" .-> vr
+    pace -. "start sound at this picture's time" .-> ar
 ```
 
-- The decode thread blocks when the queue is full, so decoding never runs far ahead.
-- The main thread never blocks for long: it naps at most 5 ms, so the window stays responsive.
-- With no sound yet, the clock is simply "time since the first picture".
-
-There is no sound yet. Everything below is the **plan**, and each part gets
-built only when a milestone needs it.
+- Audio and video never wait on each other (decision 0005).
+- The real-time callback never locks or allocates.
+- The main thread never blocks for more than 5 ms, so keys feel instant.
+- Details: `how-it-works/audio.md` (sound, clock, seeking),
+  `how-it-works/present.md`, `how-it-works/decode.md`.
 
 ## The problem, in one picture
 
@@ -60,23 +73,23 @@ with it) starves and you hear a gap. The design rule for fpv follows from that:
 > never waits for video or disk. When video cannot keep up, video drops
 > frames; audio keeps playing.**
 
-## Planned parts
+## Not built yet
 
-| Crate | Job | Notes |
-|---|---|---|
-| `fpv-core` | **exists (pacing).** clock, A/V sync decisions, playback state | pure logic, no I/O, fully unit-tested |
-| `fpv-decode` | **exists.** file → packets → pictures | FFmpeg; software decode first (see decision 0004); will be split into a demux thread and a decode thread when audio arrives |
-| `fpv-audio` | sound out | PipeWire; real-time thread; lock-free ring buffer; **is the master clock** |
-| `fpv-present` | **exists.** pictures → screen | Wayland-native, OpenGL ES 3. Still to do: timing from compositor feedback instead of timers |
-| `fpv-trace` | per-frame timestamps at every stage | always on, cheap; makes bottlenecks visible |
-| `fpv` | the program: CLI, keys, on-screen display | |
-
-Why these choices: see `docs/decisions/`.
+| Part | Notes |
+|---|---|
+| on-screen display, subtitles | status currently lives in the window title |
+| 10-bit / HDR pictures | clear error today |
+| refresh-aligned presentation | pacing uses timers; compositor feedback would be tighter |
+| hardware decoding (VAAPI) | only useful for H.264/HEVC on the target GPU (decision 0004) |
+| instant folder flipping | next/previous works but reopens the window; neighbours are not pre-opened |
+| `fpv-trace` | per-frame timestamps at every stage |
 
 ## How we find bottlenecks
 
 1. `fpv-bench` runs any player on a clip and reports first-frame time, dropped
    frames, seek time, CPU and memory. fpv will speak the same marker protocol,
    so it is measured exactly like its rivals.
-2. `fpv-trace` (planned) records when each frame entered and left each stage.
-   A late frame then points at the stage that held it.
+2. `fpv FILE --debug` prints queue depth, clock and audio state twice a second;
+   the `FPVBENCH stats` lines carry drops, drift, audio gaps, catch-ups and
+   the cost of upload + draw.
+3. `fpv-trace` (planned) will record when each frame entered and left each stage.

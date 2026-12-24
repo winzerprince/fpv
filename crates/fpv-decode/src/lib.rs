@@ -4,6 +4,10 @@
 //! own and knows nothing about clocks or screens: callers decide when to ask
 //! for the next picture. See `docs/how-it-works/decode.md`.
 
+mod audio;
+
+pub use audio::{AudioChunk, AudioReader, OUT_CHANNELS, OUT_RATE};
+
 use ffmpeg_next as ffmpeg;
 use ffmpeg_next::codec::threading;
 use std::fmt;
@@ -132,7 +136,7 @@ pub struct VideoReader {
     draining: bool,
 }
 
-fn ratio(r: ffmpeg::Rational) -> f64 {
+pub(crate) fn ratio(r: ffmpeg::Rational) -> f64 {
     if r.denominator() == 0 {
         0.0
     } else {
@@ -238,17 +242,38 @@ impl VideoReader {
         }
     }
 
-    /// Jump so that the next picture is the keyframe at or before `seconds`.
+    /// Jump to a keyframe near `seconds`: the last one at or before it
+    /// (`SeekTo::Before`) or the first one at or after it (`SeekTo::After`).
     ///
     /// A keyframe is a picture stored whole; the ones between are stored as
-    /// changes from earlier pictures, so decoding can only start at a keyframe.
-    pub fn seek(&mut self, seconds: f64) -> Result<()> {
-        let target = (seconds.max(0.0) * f64::from(ffmpeg::ffi::AV_TIME_BASE)) as i64;
-        // The range "anything up to target" makes FFmpeg pick the keyframe before it.
-        self.input.seek(target, ..target)?;
+    /// changes from earlier pictures, so decoding can only start at a
+    /// keyframe. `After` exists for "skip forward": with `Before`, a small
+    /// forward skip could land on the keyframe we already passed and go nowhere.
+    pub fn seek(&mut self, seconds: f64, to: SeekTo) -> Result<()> {
+        seek_input(&mut self.input, seconds, to)?;
         // Throw away pictures the decoder still holds from the old position.
         self.decoder.flush();
         self.draining = false;
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum SeekTo {
+    Before,
+    After,
+}
+
+pub(crate) fn seek_input(
+    input: &mut ffmpeg::format::context::Input,
+    seconds: f64,
+    to: SeekTo,
+) -> Result<()> {
+    let target = (seconds.max(0.0) * f64::from(ffmpeg::ffi::AV_TIME_BASE)) as i64;
+    // FFmpeg takes an allowed range around the target and picks a keyframe in it.
+    match to {
+        SeekTo::Before => input.seek(target, ..target)?,
+        SeekTo::After => input.seek(target, target..)?,
+    }
+    Ok(())
 }

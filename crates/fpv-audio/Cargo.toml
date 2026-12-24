@@ -1,0 +1,19 @@
+[package]
+name = "fpv-audio"
+description = "Sound output through PipeWire, and the audio clock that video follows."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+# v0_3_49: lets the callback see how many samples PipeWire wants.
+pipewire = { version = "0.10", features = ["v0_3_49"] }
+rtrb = "0.3"
+fpv-core = { path = "../fpv-core" }
+
+# Talks to PipeWire's C API through the `pipewire` crate, which hands out
+# raw byte buffers; unsafe stays denied except where marked.
+[lints.rust]
+unsafe_code = "deny"

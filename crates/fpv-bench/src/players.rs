@@ -223,12 +223,15 @@ pub fn ffmpeg_metrics(out: &Output, clip_fps: f64) -> Metrics {
 /// script, so `mpv_metrics` reads its drop counters too.
 pub fn fpv_cmd(fpv: &Path, test: Test, job: &Job) -> Command {
     let mut c = Command::new(fpv);
-    c.arg(job.clip);
+    // Volume 0: the sound path runs in full, silently (like mpv --mute).
+    c.arg(job.clip).args(["--volume", "0"]);
     match test {
         Test::Startup => c.arg("--first-frame-only"),
-        _ => c
+        Test::Playback => c
             .args(["--start", &job.start_s.to_string()])
             .args(["--length", &job.length_s.to_string()]),
+        // Scripted key presses: a mix of short and long, forward and back.
+        Test::Seek => c.args(["--script", "1:right 2:up 3:left 4:down 5:up 6.5:q"]),
     };
     c
 }
@@ -242,7 +245,7 @@ pub fn fpv_metrics(test: Test, out: &Output) -> Metrics {
             .iter()
             .rev()
             .find_map(|l| markers::parse(&l.text).filter(|m| m.event == "stats"));
-        for key in ["shown", "show_ms_avg", "show_ms_max"] {
+        for key in ["shown", "catch_ups", "show_ms_avg", "show_ms_max"] {
             if let Some(v) = last.as_ref().and_then(|s| s.num(key)) {
                 m.push((key, v));
             }

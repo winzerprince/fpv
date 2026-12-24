@@ -1,20 +1,28 @@
+mod play;
+
 use fpv_decode::VideoReader;
 use std::io::Write;
 use std::process::ExitCode;
 use std::time::Instant;
 
 const USAGE: &str = "\
-fpv: a fast video player (early: no window yet)
+fpv: a fast video player (early: picture only, no sound yet)
 
+  fpv FILE [--start SECONDS] [--length SECONDS] [--first-frame-only]
+           [--screenshot OUT.ppm]
   fpv decode-bench FILE [--start SECONDS] [--seconds N]
 
-decode-bench decodes without showing anything and prints timing markers
+Keys: q or Esc quit, f fullscreen.
+decode-bench decodes without showing anything. Both print timing markers
 that fpv-bench understands.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.first().map(String::as_str) {
         Some("decode-bench") if args.len() >= 2 => decode_bench(&args[1], &args[2..]),
+        Some(file) if !file.starts_with('-') => {
+            play_options(&args[1..]).and_then(|opts| play::play(file, opts))
+        }
         _ => Err(USAGE.to_string()),
     };
     match result {
@@ -35,6 +43,18 @@ fn number(args: &[String], name: &str) -> Result<Option<f64>, String> {
             .map(Some)
             .ok_or(format!("{name} needs a number")),
     }
+}
+
+fn play_options(args: &[String]) -> Result<play::Options, String> {
+    Ok(play::Options {
+        start_s: number(args, "--start")?,
+        length_s: number(args, "--length")?,
+        first_frame_only: args.iter().any(|a| a == "--first-frame-only"),
+        screenshot: args
+            .iter()
+            .position(|a| a == "--screenshot")
+            .and_then(|i| args.get(i + 1).cloned()),
+    })
 }
 
 /// Decode as fast as possible, no window, no sound. Shows the cost of our
@@ -83,7 +103,7 @@ fn decode_bench(path: &str, args: &[String]) -> Result<(), String> {
 
 /// Print a marker line right away. Flushed so the harness can timestamp it;
 /// errors ignored so a reader that went away (`| head`) does not crash us.
-fn say(line: std::fmt::Arguments) {
+pub(crate) fn say(line: std::fmt::Arguments) {
     let mut out = std::io::stdout().lock();
     let _ = writeln!(out, "{line}");
     let _ = out.flush();

@@ -8,7 +8,9 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+fpv-core = { path = "../fpv-core" }
 fpv-decode = { path = "../fpv-decode" }
+fpv-present = { path = "../fpv-present" }
 
 [lints]
 workspace = true

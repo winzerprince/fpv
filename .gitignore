@@ -1,0 +1,4 @@
+/target
+# Local benchmark inputs/outputs: real clip paths are private, never commit.
+/bench/clips.local.tsv
+/bench/out/
